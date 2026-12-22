@@ -550,6 +550,21 @@ It covers profiles that share another's data (tabs are each profile's own).
   entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
+- **Tabs closed before sync has loaded.** The store watcher starts with the engine, so a second one runs from launch until
+  then, also while sync is paused after crashes (`crates/ardia-sync/src/early_closes.rs`). It keeps closes in memory with
+  their time and hands them over when the engine is installed. They stay out of `tabCloses` until a round has read every
+  file. Then a close is sent only if nobody has changed the tab since: its record equals the last state this computer
+  knew, and the record's stamp isn't newer than the close. Otherwise the close is dropped and the tab opens here again.
+  All are dropped if the session doesn't match sync's file, or if sync is off.
+  - When a pause ends, Recently Closed is read too, for tabs closed in an earlier start of the same pause: only entries
+    newer than `lastSyncedAt` whose window still exists, no unloaded pins and no tabs from small windows. An ordinary
+    start never reads it. `lastSyncedAt` on disk can be older than the last finished round, because it is saved only when
+    something else in the document changes. So closes that were handled long ago can be read again. The two conditions
+    above protect a tab that was brought back since, not the time.
+  - **Not covered.** After a quit during a pause a tab can come back once if more than 50 were closed, Recently Closed was
+    cleared, it was closed with its window, or a clean-up or Start fresh took it away. A tab is closed elsewhere although
+    someone uses it there if that happens in the seconds between reading and sending, or if that computer's clock is hours
+    behind and the tab was only selected. It is then in Recently Closed there. Phones don't sync open tabs.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens

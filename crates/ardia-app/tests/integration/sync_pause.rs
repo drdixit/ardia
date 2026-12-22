@@ -3,19 +3,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_app::sync_engine::SyncEngine;
 use ardia_app::sync_engine::choices::DRIVE_CLEANUP_PENDING;
+use ardia_app::sync_engine::keys::FileKeyStore;
 use ardia_app::sync_engine::phrase_entropy;
 use ardia_app::sync_engine::store::codec::LOCK;
 use ardia_app::sync_engine::store::migrate::current_doc;
 use ardia_app::sync_engine::store::{RealFs, store_root};
 use ardia_app::sync_engine::ui_bridge;
+use ardia_app::sync_engine::vault::PlainFolders;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::MockBrowserEngine;
+use ardia_state::actions::{NewTab, ProfilePatch};
 use ardia_state::ids::IdGen;
 use ardia_state::model::TabPin;
 use ardia_state::sync_api::google_drive_location;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
+use ardia_state::{Action, BrowserState, BrowserStore, ProfileId, WindowId};
 use ardia_ui::UiHost;
 use ardia_ui::host::SyncCommand;
 use ardia_ui::sync_api::{
@@ -1021,4 +1025,596 @@ mod held_while_loading {
             app.begin_shutdown();
         }
     }
+}
+
+const KEPT: &str = "https://kept.example/";
+const CLOSED: &str = "https://closed.example/";
+
+fn open_page(app: &AppCoordinator, url: &str) {
+    let store = app.store();
+    let profile = ProfileId::new("default");
+    let window = store.snapshot().main_window_for(Some(&profile)).cloned();
+    let tab = NewTab {
+        url: Some(url.to_owned()),
+        background: true,
+        ..NewTab::default()
+    };
+    let window = window.expect("a window");
+    store.dispatch(Action::NewTab { window, tab }).unwrap();
+}
+
+fn close_page(app: &AppCoordinator, url: &str) {
+    let state = app.store().snapshot();
+    let tab = state.tabs.values().find(|tab| tab.url == url).unwrap();
+    let tabs = vec![tab.id.clone()];
+    let close = Action::CloseTabs {
+        tabs,
+        last_closes_window: false,
+    };
+    app.store().dispatch(close).unwrap();
+}
+
+fn pages(app: &AppCoordinator) -> BTreeSet<String> {
+    let state = app.store().snapshot();
+    let urls = state.tabs.values().map(|tab| tab.url.clone());
+    urls.filter(|url| url == KEPT || url == CLOSED).collect()
+}
+
+struct SharedTabs {
+    here: tempfile::TempDir,
+    _others: [tempfile::TempDir; 2],
+    other: Arc<AppCoordinator>,
+    session: BrowserState,
+}
+
+fn two_computers_share_their_tabs() -> SharedTabs {
+    two_computers(true)
+}
+
+fn two_computers(open_tabs: bool) -> SharedTabs {
+    let [here, there, folder] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let app = coordinator(here.path());
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    turn_on(&app, folder.path());
+    pump_until(&app, is_updated);
+    let profile = ProfileId::new("default");
+    let patch = ProfilePatch {
+        sync_tabs: Some(open_tabs),
+        ..ProfilePatch::default()
+    };
+    let update = Action::UpdateProfile {
+        profile: profile.clone(),
+        patch,
+    };
+    app.store().dispatch(update).unwrap();
+    let engine = ui_bridge::running(&app).unwrap();
+    let switched = engine.set_open_tabs_synced(&profile, open_tabs);
+    assert!(switched, "All Open Tabs: {open_tabs}");
+    open_page(&app, KEPT);
+    open_page(&app, CLOSED);
+    let words = engine.recovery_words().unwrap();
+    drop(engine);
+    let other = started(unstarted_with(there.path(), "other", fresh_state()));
+    pump_until(&other, |app| ui_bridge::running(app).is_some());
+    let shared = folder.path().join("Ardia Sync");
+    let join = SyncAction::EnterPhrase {
+        folder: shared.to_string_lossy().into_owned(),
+        phrase: PhraseText(words.join(" ")),
+    };
+    let joined = answer(&other, join);
+    assert!(matches!(joined, SyncAnswer::Phrase(Ok(()))), "{joined:?}");
+    sync_until(&[&app, &other], "the tabs reach the other computer", || {
+        is_updated(&other) && (!open_tabs || pages(&other).len() == 2)
+    });
+    let session = (*app.store().snapshot()).clone();
+    app.begin_shutdown();
+    SharedTabs {
+        here,
+        _others: [there, folder],
+        other,
+        session,
+    }
+}
+
+fn assert_closed_everywhere(app: &AppCoordinator, other: &AppCoordinator) {
+    let kept = BTreeSet::from([KEPT.to_owned()]);
+    sync_until(&[app, other], "the close reaches both computers", || {
+        pages(app) == kept && pages(other) == kept
+    });
+}
+
+#[test]
+fn a_tab_closed_while_sync_was_paused_is_closed_everywhere_after_sync_now() {
+    for quits_in_the_pause in [false, true] {
+        let shared = two_computers_share_their_tabs();
+        let dir = shared.here.path();
+        after_two_crashes(dir);
+        let before = contents(&store_root(dir));
+        assert!(!before.is_empty(), "sync has saved something");
+        let start = |name, session| paused(started(unstarted_with(dir, name, session)));
+        let mut app = start("paused", shared.session.clone());
+        close_page(&app, CLOSED);
+        if quits_in_the_pause {
+            let session = (*app.store().snapshot()).clone();
+            app.begin_shutdown();
+            app = start("paused-again", session);
+        }
+        let after = contents(&store_root(dir));
+        assert_eq!(after, before, "a pause touches nothing of sync's");
+        assert_eq!(
+            pages(&shared.other),
+            both_pages(),
+            "nothing sent in a pause"
+        );
+        assert!(matches!(
+            answer(&app, SyncAction::SyncNow),
+            SyncAnswer::Flag(true)
+        ));
+        assert_closed_everywhere(&app, &shared.other);
+        app.begin_shutdown();
+        shared.other.begin_shutdown();
+    }
+}
+
+#[test]
+fn a_tab_closed_before_sync_has_loaded_is_closed_everywhere() {
+    let shared = two_computers_share_their_tabs();
+    let app = started(unstarted_with(
+        shared.here.path(),
+        "ordinary",
+        shared.session.clone(),
+    ));
+    assert!(ui_bridge::running(&app).is_none(), "sync isn't there yet");
+    close_page(&app, CLOSED);
+    assert_closed_everywhere(&app, &shared.other);
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+fn rounds(apps: &[&AppCoordinator], count: usize) {
+    for _ in 0..count {
+        let synced = |app: &AppCoordinator| app.sync_status().last_synced_at;
+        let before: Vec<_> = apps.iter().map(|app| synced(app)).collect();
+        sync_until(apps, "a round on each computer", || {
+            apps.iter()
+                .zip(&before)
+                .all(|(app, before)| synced(app) > *before)
+        });
+    }
+}
+
+fn both_pages() -> BTreeSet<String> {
+    BTreeSet::from([KEPT.to_owned(), CLOSED.to_owned()])
+}
+
+fn sync_now(app: &AppCoordinator) {
+    let reply = answer(app, SyncAction::SyncNow);
+    assert!(matches!(reply, SyncAnswer::Flag(true)), "{reply:?}");
+}
+
+impl SharedTabs {
+    fn dir(&self) -> &Path {
+        self.here.path()
+    }
+
+    fn start_paused(&self, name: &str, session: BrowserState) -> Arc<AppCoordinator> {
+        after_two_crashes(self.dir());
+        paused(started(unstarted_with(self.dir(), name, session)))
+    }
+
+    fn start_paused_with_time_held(
+        &self,
+        name: &str,
+        session: BrowserState,
+    ) -> (Arc<AppCoordinator>, HeldTime) {
+        after_two_crashes(self.dir());
+        let app = unstarted_with(self.dir(), name, session);
+        let time = HeldTime::held(&app);
+        (paused(started(app)), time)
+    }
+
+    fn quit(&self, app: &AppCoordinator) -> BrowserState {
+        let session = (*app.store().snapshot()).clone();
+        app.begin_shutdown();
+        session
+    }
+}
+
+#[test]
+fn the_last_tab_closing_its_window_in_a_pause_closes_nothing_elsewhere() {
+    for quits_in_the_pause in [false, true] {
+        let shared = two_computers_share_their_tabs();
+        let mut app = shared.start_paused("paused", shared.session.clone());
+        let state = app.store().snapshot();
+        for window in state.windows.values() {
+            let close = Action::CloseTabs {
+                tabs: window.tab_ids.to_vec(),
+                last_closes_window: true,
+            };
+            app.store().dispatch(close).unwrap();
+        }
+        let state = app.store().snapshot();
+        assert!(pages(&app).is_empty(), "every tab is closed here");
+        let left = state.windows.values().any(|w| w.kind == WindowKind::Main);
+        assert!(!left, "the window closed with its last tab");
+        if quits_in_the_pause {
+            let session = shared.quit(&app);
+            app = shared.start_paused("paused-again", session);
+        }
+        sync_now(&app);
+        rounds(&[&app, &shared.other], 3);
+        assert_eq!(pages(&shared.other), both_pages(), "tabs elsewhere");
+        app.begin_shutdown();
+        shared.other.begin_shutdown();
+    }
+}
+
+#[test]
+fn stopping_sync_in_a_pause_forgets_the_closes() {
+    for delete_data in [false, true] {
+        let shared = two_computers_share_their_tabs();
+        let app = shared.start_paused("paused", shared.session.clone());
+        close_page(&app, CLOSED);
+        let stopped = answer(&app, SyncAction::Stop { delete_data });
+        assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
+        pump_until(&app, |app| {
+            ui_bridge::running(app).is_some_and(|engine| !engine.enabled())
+        });
+        for _ in 0..20 {
+            drop(shared.other.sync_action(SyncAction::SyncNow));
+            app.pump();
+            shared.other.pump();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pages(&shared.other), both_pages(), "deletes: {delete_data}");
+        app.begin_shutdown();
+        shared.other.begin_shutdown();
+    }
+}
+
+#[test]
+fn a_deletion_that_was_refused_keeps_the_closes() {
+    let shared = two_computers_share_their_tabs();
+    let app = shared.start_paused("paused", shared.session.clone());
+    close_page(&app, CLOSED);
+    let keys: Vec<_> = keys_in(shared.dir())
+        .into_iter()
+        .map(|key| (key.clone(), std::fs::read(&key).unwrap()))
+        .collect();
+    assert!(!keys.is_empty(), "sync has a key here");
+    for (key, _) in &keys {
+        std::fs::remove_file(key).unwrap();
+    }
+    let refused = answer(&app, SyncAction::Stop { delete_data: true });
+    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
+    for (key, saved) in &keys {
+        std::fs::write(key, saved).unwrap();
+    }
+    sync_now(&app);
+    assert_closed_everywhere(&app, &shared.other);
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+fn forget_the_last_round(dir: &Path, session: BrowserState) {
+    let store = BrowserStore::in_memory(session, IdGen::with_launch("edits"));
+    let engine = SyncEngine::with_parts(
+        dir,
+        true,
+        Arc::new(store),
+        None,
+        Box::new(FileKeyStore::new(dir)),
+        Arc::new(PlainFolders),
+        "edits".into(),
+        Default::default(),
+    );
+    engine.prepare();
+    engine.edit_doc(|doc, _| {
+        doc.last_synced_at = Some(1);
+        doc.extra.insert("savedWithTheTime".into(), json!(true));
+        true
+    });
+    assert!(engine.shutdown(), "the edit is saved");
+}
+
+fn closed_here_then_brought_back_there(shared: &SharedTabs) -> BrowserState {
+    let app = started(unstarted_with(
+        shared.dir(),
+        "closes",
+        shared.session.clone(),
+    ));
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    close_page(&app, CLOSED);
+    assert_closed_everywhere(&app, &shared.other);
+    rounds(&[&app], 1);
+    let session = shared.quit(&app);
+    forget_the_last_round(shared.dir(), session.clone());
+    let saved = current_doc(&RealFs, shared.dir()).unwrap().unwrap();
+    assert_eq!(saved.last_synced_at, Some(1), "as after skipped data");
+    let listed = session.closed.tabs.iter().any(|c| c.tab.url == CLOSED);
+    assert!(listed, "the close is in Recently Closed here");
+
+    let state = shared.other.store().snapshot();
+    let entry = state.closed.tabs.iter().find(|c| c.tab.url == CLOSED);
+    let id = entry
+        .expect("the tab is in Recently Closed there")
+        .id
+        .clone();
+    let undo = Action::RestoreClosed { id, window: None };
+    shared.other.store().dispatch(undo).unwrap();
+    rounds(&[&shared.other], 2);
+    session
+}
+
+#[test]
+fn simulated_skipped_data_an_ordinary_start_never_reads_recently_closed() {
+    let shared = two_computers_share_their_tabs();
+    let session = closed_here_then_brought_back_there(&shared);
+    let app = started(unstarted_with(shared.dir(), "ordinary", session));
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    rounds(&[&app, &shared.other], 3);
+    assert_eq!(pages(&shared.other), both_pages(), "tabs elsewhere");
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+#[test]
+fn simulated_skipped_data_a_pause_closes_no_tab_that_was_brought_back_there() {
+    let shared = two_computers_share_their_tabs();
+    let session = closed_here_then_brought_back_there(&shared);
+    let app = shared.start_paused("paused", session);
+    sync_now(&app);
+    rounds(&[&app, &shared.other], 3);
+    assert_eq!(pages(&shared.other), both_pages(), "it stays open there");
+    assert_eq!(pages(&app), both_pages(), "and opens here again");
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+const PIN: &str = "https://pinned-page.example/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinStep {
+    SyncsOpenTabs,
+    Pauses,
+    Unloads,
+    ClosesWindows,
+    Quits,
+}
+use PinStep::{ClosesWindows, Pauses, Quits, SyncsOpenTabs, Unloads};
+
+fn holds_pin(app: &AppCoordinator, key: &str) -> bool {
+    let state = app.store().snapshot();
+    let shown = state.tabs.values().filter(|t| t.pin.is_some());
+    let mut parked = state.persisted.parked_pins.values().flat_map(|p| &p.tabs);
+    shown.into_iter().any(|t| t.pin_key() == key) || parked.any(|t| t.id == key)
+}
+
+fn main_windows(app: &AppCoordinator) -> Vec<(WindowId, bool)> {
+    let state = app.store().snapshot();
+    let main = state
+        .windows
+        .values()
+        .filter(|w| w.kind == WindowKind::Main);
+    let has_page = |id| state.tabs.get(id).is_some_and(|t| t.url == KEPT);
+    main.map(|w| (w.id.clone(), w.tab_ids.iter().any(has_page)))
+        .collect()
+}
+
+fn close_window(app: &AppCoordinator, window: WindowId) {
+    app.store()
+        .dispatch(Action::CloseWindow { window })
+        .unwrap();
+}
+
+fn close_windows_with_the_pages_last(app: &AppCoordinator) {
+    let mut windows = main_windows(app);
+    windows.sort_by_key(|(_, has_pages)| *has_pages);
+    for (window, _) in windows {
+        close_window(app, window);
+    }
+}
+
+fn keep_a_pin(case: &[PinStep]) {
+    let has = |step| case.contains(&step);
+    let shared = two_computers(has(SyncsOpenTabs));
+    let start = |name, session| {
+        if has(Pauses) {
+            return shared.start_paused(name, session);
+        }
+        let app = started(unstarted_with(shared.dir(), name, session));
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        app
+    };
+    let app = started(unstarted_with(shared.dir(), "pins", shared.session.clone()));
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    pin(&app, PIN);
+    let key = {
+        let state = app.store().snapshot();
+        let mut tabs = state.tabs.values();
+        let tab = tabs.find(|t| t.pin.is_some() && t.url == PIN).unwrap();
+        tab.pin_key().to_owned()
+    };
+    sync_until(&[&app, &shared.other], "the pin arrives", || {
+        holds_pin(&shared.other, &key)
+    });
+    rounds(&[&app], 1);
+    let mut app = start("again", shared.quit(&app));
+    if has(Unloads) {
+        close_page(&app, PIN);
+    }
+    if has(ClosesWindows) {
+        close_windows_with_the_pages_last(&app);
+    }
+    if has(Quits) {
+        app = start("once more", shared.quit(&app));
+    }
+    sync_now(&app);
+    rounds(&[&app, &shared.other], 3);
+    assert!(holds_pin(&app, &key), "{case:?}: gone here");
+    assert!(holds_pin(&shared.other, &key), "{case:?}: gone there");
+    if has(SyncsOpenTabs) {
+        assert_eq!(pages(&shared.other), both_pages(), "tabs elsewhere");
+    }
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+#[test]
+fn a_pin_unloaded_and_parked_in_a_pause_stays_pinned_elsewhere() {
+    keep_a_pin(&[SyncsOpenTabs, Pauses, Unloads, ClosesWindows]);
+}
+
+#[test]
+fn a_pin_unloaded_and_parked_before_a_quit_in_a_pause_stays_pinned_elsewhere() {
+    keep_a_pin(&[SyncsOpenTabs, Pauses, Unloads, ClosesWindows, Quits]);
+}
+
+#[test]
+fn a_pin_unloaded_and_parked_without_a_pause_stays_pinned_elsewhere() {
+    keep_a_pin(&[SyncsOpenTabs, Unloads, ClosesWindows]);
+}
+
+#[test]
+fn a_pin_only_unloaded_in_a_pause_stays_pinned_elsewhere() {
+    keep_a_pin(&[SyncsOpenTabs, Pauses, Unloads]);
+}
+
+#[test]
+fn a_pin_only_parked_in_a_pause_stays_pinned_elsewhere() {
+    keep_a_pin(&[SyncsOpenTabs, Pauses, ClosesWindows]);
+}
+
+#[test]
+fn a_pin_parked_in_a_pause_without_open_tabs_synced_stays_pinned_elsewhere() {
+    keep_a_pin(&[Pauses, Unloads, ClosesWindows]);
+}
+
+#[test]
+fn a_crash_after_sync_saved_and_before_the_session_did_closes_nothing_elsewhere() {
+    const ARRIVES: &str = "https://arrives.example/";
+    let shared = two_computers_share_their_tabs();
+    let crashed = started(unstarted_with(
+        shared.dir(),
+        "crashes",
+        shared.session.clone(),
+    ));
+    pump_until(&crashed, |app| ui_bridge::running(app).is_some());
+    pin(&shared.other, ARRIVES);
+    sync_until(&[&crashed, &shared.other], "a pin arrives", || {
+        pins(&crashed).contains(ARRIVES)
+    });
+    rounds(&[&crashed], 1);
+    let moved_on = crashed.store().snapshot().sync_mark().to_owned();
+    assert_ne!(shared.session.sync_mark(), moved_on, "sync saved again");
+    let left = tempfile::tempdir().unwrap();
+    copy_what_a_crash_leaves(shared.dir(), left.path());
+    crashed.begin_shutdown();
+
+    after_two_crashes(left.path());
+    let old_session = shared.session.clone();
+    let app = paused(started(unstarted_with(left.path(), "after", old_session)));
+    close_page(&app, CLOSED);
+    sync_now(&app);
+    rounds(&[&app, &shared.other], 3);
+    assert_eq!(pages(&shared.other), both_pages(), "tabs elsewhere");
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+#[test]
+fn closes_survive_a_sync_now_that_never_finished_a_round() {
+    let shared = two_computers_share_their_tabs();
+    let folder = shared._others[1].path().join("Ardia Sync");
+    let away = shared._others[1].path().join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    let app = shared.start_paused("paused", shared.session.clone());
+    close_page(&app, CLOSED);
+    sync_now(&app);
+    pump_until(&app, |app| {
+        !is_updated(app) && ui_bridge::running(app).is_some()
+    });
+    let session = shared.quit(&app);
+    std::fs::rename(&away, &folder).unwrap();
+    let app = shared.start_paused("paused-again", session);
+    sync_now(&app);
+    assert_closed_everywhere(&app, &shared.other);
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+#[test]
+fn closing_one_of_two_windows_closes_its_tabs_elsewhere_with_or_without_a_pause() {
+    for pauses in [false, true] {
+        let shared = two_computers_share_their_tabs();
+        let session = shared.session.clone();
+        let app = if pauses {
+            shared.start_paused("paused", session)
+        } else {
+            let app = started(unstarted_with(shared.dir(), "ordinary", session));
+            pump_until(&app, |app| ui_bridge::running(app).is_some());
+            app
+        };
+        let open = Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(ProfileId::new("default")),
+            url: Some("https://second.example/".into()),
+            frame: None,
+        };
+        app.store().dispatch(open).unwrap();
+        let windows = main_windows(&app);
+        assert!(windows.len() > 1, "two windows, pauses: {pauses}");
+        let (window, _) = windows.into_iter().find(|(_, pages)| *pages).unwrap();
+        close_window(&app, window);
+        assert!(pages(&app).is_empty(), "closed here, pauses: {pauses}");
+        sync_now(&app);
+        rounds(&[&app, &shared.other], 3);
+        let left = pages(&shared.other);
+        assert!(left.is_empty(), "still there: {left:?}, pauses: {pauses}");
+        app.begin_shutdown();
+        shared.other.begin_shutdown();
+    }
+}
+
+fn assert_the_try_closes_it_everywhere(
+    shared: &SharedTabs,
+    app: &AppCoordinator,
+    mut time: HeldTime,
+) {
+    time.pass(app, 119);
+    assert!(ui_bridge::running(app).is_none(), "the try isn't due yet");
+    assert_eq!(pages(&shared.other), both_pages(), "nothing sent before it");
+    time.pass(app, 1);
+    pump_until(app, |app| ui_bridge::running(app).is_some());
+    let kept = BTreeSet::from([KEPT.to_owned()]);
+    sync_until(
+        &[&shared.other],
+        "the close arrives without a click",
+        || {
+            app.pump();
+            pages(app) == kept && pages(&shared.other) == kept
+        },
+    );
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
+
+#[test]
+fn a_tab_closed_before_the_own_try_is_closed_everywhere_without_a_click() {
+    let shared = two_computers_share_their_tabs();
+    let session = shared.session.clone();
+    let (app, time) = shared.start_paused_with_time_held("paused", session);
+    close_page(&app, CLOSED);
+    assert_the_try_closes_it_everywhere(&shared, &app, time);
+}
+
+#[test]
+fn a_tab_closed_in_an_earlier_start_of_the_pause_is_closed_everywhere_by_the_own_try() {
+    let shared = two_computers_share_their_tabs();
+    let session = shared.session.clone();
+    let (app, _) = shared.start_paused_with_time_held("paused", session);
+    close_page(&app, CLOSED);
+    let session = shared.quit(&app);
+    let (app, time) = shared.start_paused_with_time_held("paused-again", session);
+    assert_the_try_closes_it_everywhere(&shared, &app, time);
 }

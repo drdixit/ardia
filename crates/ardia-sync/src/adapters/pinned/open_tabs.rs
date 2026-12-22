@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{home_window, main_windows, new_group_id, new_tab_id, pinned_members};
 use crate::adapters::{CycleContext, PROFILE_OPEN_TABS};
-use crate::profile_scope;
+use crate::{early_closes, profile_scope};
 
 pub const OPEN_TABS: &str = "otab:";
 pub const OPEN_TAB: &str = "otab:t:";
@@ -325,14 +325,8 @@ pub fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String>
         .cleaned_tabs
         .iter()
         .filter(|c| c.tab.profile_id == *profile)
-        .filter_map(cleaned_key)
+        .filter_map(early_closes::tab_key)
         .collect()
-}
-
-fn cleaned_key(c: &ardia_state::closed::ClosedTab) -> Option<String> {
-    c.pin_key
-        .clone()
-        .or_else(|| c.tab_id.as_ref().map(|id| id.as_str().to_owned()))
 }
 
 fn orphans(
@@ -414,6 +408,7 @@ fn adopted_tabs(
 
 pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     let mode = mode(cx, profile);
+    let waiting = early_closes::settle(cx, profile, state, mode == Mode::On);
     let closed = closes(cx, profile);
     if mode != Mode::On && !closed.is_empty() {
         settle_closes(cx, profile, &closed);
@@ -466,7 +461,8 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
             if !holds_open_tabs(&s, profile) {
                 return;
             }
-            let closed: HashSet<String> = closes(cx, profile).into_iter().collect();
+            let mut closed = waiting;
+            closed.extend(closes(cx, profile));
             let missing = orphans(&s, profile, state, &closed);
             if missing.is_empty() {
                 return;
@@ -858,7 +854,8 @@ impl Adapter for OpenTabsAdapter {
                 let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
                 if super::claims::joining(records.state()) {
                     let s = self.cx.host.state();
-                    let missing = orphans(&s, &self.profile, records.state(), &closed);
+                    let not_joined = &closed | &early_closes::waiting(&self.cx, &self.profile);
+                    let missing = orphans(&s, &self.profile, records.state(), &not_joined);
                     if !missing.is_empty() {
                         adopt_matching_tabs(&self.cx, &self.profile, records.state(), &missing);
                     }
@@ -1276,7 +1273,7 @@ fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(Profil
         .cleaned_tabs
         .iter()
         .filter(|c| !before.contains(c.id.as_str()))
-        .filter_map(|c| Some((c.tab.profile_id.clone(), cleaned_key(c)?)))
+        .filter_map(|c| Some((c.tab.profile_id.clone(), early_closes::tab_key(c)?)))
         .collect()
 }
 

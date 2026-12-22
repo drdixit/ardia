@@ -4,6 +4,7 @@ pub mod choices;
 mod cloud_folders;
 pub mod commits;
 mod drive;
+pub mod early_closes;
 mod folder_news;
 pub mod host;
 pub mod keys;
@@ -1882,6 +1883,11 @@ impl SyncEngine {
             let mut list = adapters::profile_adapters(&cx, &profile, retire, force_passwords);
             self.sync_one(&mut inner, &scope, vault, device, &mut list, Some(&view))?;
             drop(list);
+            if let Some(state) = inner.scopes.get(&scope)
+                && early_closes::note_others_read(&cx, &profile, state)
+            {
+                self.schedule(Duration::ZERO);
+            }
             pending += inner.scopes.get(&scope).map_or(0, |s| s.pending);
             if !retire
                 && !self.quitting.load(Ordering::Acquire)
