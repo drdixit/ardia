@@ -1,0 +1,7 @@
+<!doctype html><title>PiP</title><style>html,body{margin:0;height:100%}video{width:100%;height:100%}</style>
+<video muted playsinline></video><script>
+const c=document.createElement("canvas");c.width=640;c.height=360;const g=c.getContext("2d");let n=0;
+setInterval(()=>{g.fillStyle=`hsl(${n++%360} 60% 45%)`;g.fillRect(0,0,640,360);g.fillStyle="#fff";g.font="60px sans-serif";g.fillText(n,250,200)},50);
+const v=document.querySelector("video");v.srcObject=c.captureStream(20);v.play();
+document.onclick=()=>v.requestPictureInPicture().then(()=>document.title="open",e=>document.title="refused "+e);
+</script>
