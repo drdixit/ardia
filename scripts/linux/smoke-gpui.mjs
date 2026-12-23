@@ -14,6 +14,8 @@ import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFe
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
+import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -24,7 +26,9 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
-     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
+     - the first drawn frame (up to 30 s, and over 5 s is printed as a slow start), before any tab is asked for
+     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false), and with
+       --require-ubo how long this first page waited for uBlock Origin (reported, never a failure)
      - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
        (scripts/linux/screen_color.py reads the root window Ardia runs on)
      - on X11, a right-click on the sidebar opens its context menu over the page and a click on the page closes it
@@ -57,7 +61,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   5. Launches once more on the same data folder and compares the main thread's work before the first window with
      scripts/linux/launch-work.json (scripts/linux/launch-work.mjs).
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
-  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
+  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md. When Ardia doesn't answer in time, the main
+  thread's stack goes to main-thread-stack.txt (start-main-thread-stack.txt while it still starts).
 
 Options:
   --app DIR              an extracted package root or runtime directory
@@ -91,6 +96,8 @@ Options:
                          compositing desktop as on GNOME, KDE and XWayland and hosted pages take the frame-hint path;
                          the launch fails if no compositor comes up or the one it started goes away
   --no-features          skip the packaged feature checks (scripts/verify-packaged-features.mjs)
+  --logout               end Ardia with SIGTERM, as a logout does, right after opening a tab, instead of with quit, and
+                         check that the tab is saved and the session marked as ended
   --no-menu              skip the X11 sidebar menu, command bar and extension popup checks
   --features-known ID    report feature check ID as a known gap on top of its KNOWN_GAPS (repeatable)
   -h, --help             show this help`;
@@ -122,6 +129,7 @@ export function parseArgs(argv) {
     leavePage: true,
     features: true,
     menu: true,
+    logout: false,
     featuresKnown: [],
     record: false,
     help: false,
@@ -154,6 +162,7 @@ export function parseArgs(argv) {
     else if (flag === "--record") options.record = true;
     else if (flag === "--no-features") options.features = false;
     else if (flag === "--no-menu") options.menu = false;
+    else if (flag === "--logout") options.logout = true;
     else if (flag === "--features-known") options.featuresKnown.push(value());
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
@@ -585,7 +594,9 @@ export const XVFB_SCREEN = { width: 1280, height: 1024 };
 export const XVFB_ARGS = ["-a", "-s", `-screen 0 ${XVFB_SCREEN.width}x${XVFB_SCREEN.height}x24`];
 export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
 
-export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null, extensionDir = null }, launcher, baseEnv) {
+export const FIRST_PAGE_WAIT_LOG = ["--enable-logging=stderr", "--vmodule=ac_desktop_ruleset_hold=1"];
+
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null, extensionDir = null, logsFirstPageWait = false }, launcher, baseEnv) {
   const env = { ...baseEnv };
   const ardiaArgs = ["--no-onboarding"];
   delete env.WAYLAND_SOCKET;
@@ -603,7 +614,7 @@ export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, 
   if (noSandbox) ardiaArgs.push("--no-sandbox");
   const underXvfb = xvfb && !wayland;
   const composited = compositor && !wayland;
-  const firstArgs = [...ardiaArgs, ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []), ...(extensionDir ? [`--load-extension=${extensionDir}`, LOAD_EXTENSION_SWITCH] : [])];
+  const firstArgs = [...ardiaArgs, ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []), ...(extensionDir ? [`--load-extension=${extensionDir}`, LOAD_EXTENSION_SWITCH] : []), ...(logsFirstPageWait ? FIRST_PAGE_WAIT_LOG : [])];
   const [command, args] = wayland ? [launcher, firstArgs] : launchCommand({ launcher, args: firstArgs, xvfb: underXvfb, compositor: composited });
   return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
 }
@@ -1722,6 +1733,16 @@ export function recordingSlot(results, graceMs = RECORDER_STOP_MS) {
   };
 }
 
+export function firstPageHoldVerdict(output) {
+  const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]* after (\d+) ms/.exec(output);
+  if (cutShort) return `NOTE  first page: it stopped waiting for uBlock Origin after ${cutShort[1]} ms, before uBlock Origin was ready`;
+  const waited = /held \d+ navigations for \S+, the first (\d+) ms \(ready (\d+) ms after the hold began\)/.exec(output);
+  if (waited) return `PASS  first page: it waited ${waited[1]} ms for uBlock Origin, which was ready ${waited[2]} ms after the hold began`;
+  const nobodyWaited = /ready (\d+) ms after the navigation hold began; no navigation waited/.exec(output);
+  if (nobodyWaited) return `PASS  first page: uBlock Origin was ready after ${nobodyWaited[1]} ms, before any page had to wait`;
+  return "NOTE  first page: the log doesn't say whether it waited for uBlock Origin";
+}
+
 export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
@@ -2366,6 +2387,7 @@ export async function runSmoke(options) {
   let swayStarting = null;
   let swayRuntime = null;
   let probeDir = null;
+  let keepStack = null;
   const recording = recordingSlot(results, options.recorderStopMs);
   const settleRecording = (strict) => recording.settle(strict);
   const record = async (spec, env) => {
@@ -2516,12 +2538,20 @@ export async function runSmoke(options) {
     const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
     if (sway) baseEnv.ARDIA_LOG = "info,gpui_wayland_keyboard=debug";
     const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
-      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort, extensionDir: probeDir },
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort, extensionDir: probeDir, logsFirstPageWait: options.requireUbo },
       layout.launcher,
       baseEnv,
     );
 
     launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
+    keepStack = (file) =>
+      saveMainThreadStack({
+        findPid: () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
+        file,
+        outRoot,
+        debuggerPath: options.debugger,
+      });
+    const launchedAt = Date.now();
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -2629,6 +2659,19 @@ export async function runSmoke(options) {
     }
     results.push(`PASS  status -> started=${status.started}, windows=${status.windows}, engine=${status.engine}`);
 
+    const firstFrame = await waitForFirstFrame({
+      request: (method, params) => client.request(startupId++, method, params),
+      launchedAt,
+      alive: () => {
+        if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) before it drew its first frame`);
+      },
+      onUnanswered: async () => {
+        results.push(...(await keepStack("start-main-thread-stack.txt")));
+      },
+      limitMs: options.firstFrameLimitMs,
+    });
+    results.push(...firstFrame.lines);
+
     let chromeId = 1000;
     if (sway) {
       const keyboardStart = stderrText.length;
@@ -2681,6 +2724,7 @@ export async function runSmoke(options) {
       results,
     };
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
+    if (options.requireUbo) results.push(firstPageHoldVerdict(`${stdoutText}\n${stderrText}`));
 
     if (sway) {
       const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs, grainTimeoutMs: options.grainTimeoutMs, clock: options.stageClock };
@@ -2837,18 +2881,30 @@ export async function runSmoke(options) {
 
     await settleRecording(true);
 
-    quitSent = true;
-    const quit = await client.request(reqId, "quit", {});
-    if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
-    client.close();
-    client = null;
-    const exitDeadline = Date.now() + 30_000;
-    while (!exitInfo && Date.now() < exitDeadline) {
-      await waitTick(200);
+    if (options.logout) {
+      const browser = browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER);
+      await verifyLogoutSaves({
+        dataDir,
+        url: new URL("/logout", server.url).href,
+        openTab: (url) => extensionStage.control("new_tab", { url }),
+        main: () => browserProcess({ pids: family ? family.pids() : [], browser }),
+        exited: () => exitInfo,
+        results,
+      });
+    } else {
+      quitSent = true;
+      const quit = await client.request(reqId, "quit", {});
+      if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
+      client.close();
+      client = null;
+      const exitDeadline = Date.now() + 30_000;
+      while (!exitInfo && Date.now() < exitDeadline) {
+        await waitTick(200);
+      }
+      if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
+      if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
+      results.push("PASS  quit -> exited cleanly with code 0");
     }
-    if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
-    if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
-    results.push("PASS  quit -> exited cleanly with code 0");
 
     const launchLog = join(dataDir, "logs/launch.log");
     if (existsSync(launchLog)) {
@@ -2873,6 +2929,7 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
+    if (keepStack && !exitInfo && ranOutOfTime(error, ControlReplyTimeout)) results.push(...(await keepStack("main-thread-stack.txt")));
     await settleRecording(false);
     if (quitSent && exited && !exitInfo) {
       await Promise.race([exited, new Promise((settle) => setTimeout(settle, 10_000).unref())]);

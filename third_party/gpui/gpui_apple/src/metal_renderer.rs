@@ -6193,67 +6193,93 @@ mod tests {
             size(DevicePixels(32), DevicePixels(16)),
             size(DevicePixels(48), DevicePixels(24)),
         ];
-        let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
-        renderer.update_drawable_size(sizes[0]);
-        renderer.set_chrome_transaction(true);
-        renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
-        let layer = renderer.layer().context("the Metal layer")?.retain();
-        let queue = unsafe { layer.contents() };
-        for code in 0..STEPS.len().pow(LENGTH) {
-            let steps: Vec<Step> = (0..LENGTH)
-                .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
+        let total = STEPS.len().pow(LENGTH);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 4));
+        let chunk = total.div_ceil(workers);
+        SharedMetal::get()?;
+        std::thread::scope(|scope| -> Result<()> {
+            let handles: Vec<_> = (0..workers)
+                .map(|worker| {
+                    let start = worker * chunk;
+                    let end = (start + chunk).min(total);
+                    scope.spawn(move || -> Result<()> {
+                        objc2::rc::autoreleasepool(|_| -> Result<()> {
+                            let mut renderer =
+                                MetalRenderer::new(Default::default(), false, false)?;
+                            renderer.update_drawable_size(sizes[0]);
+                            renderer.set_chrome_transaction(true);
+                            renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+                            let layer = renderer.layer().context("the Metal layer")?.retain();
+                            let queue = unsafe { layer.contents() };
+                            for code in start..end {
+                                let steps: Vec<Step> = (0..LENGTH)
+                                    .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
+                                    .collect();
+                                let mut full = 0;
+                                renderer.set_drawable_size(sizes[full], true);
+                                for _ in 0..3 {
+                                    draw_chrome(&mut renderer, &layer)?;
+                                }
+                                let mut current = draw_chrome(&mut renderer, &layer)?;
+                                let mut shrunk = false;
+                                assert!(!renderer.chrome_surfaces.0.borrow()[0].spares.is_empty());
+                                for step in &steps {
+                                    match step {
+                                        Step::Draw if shrunk => {}
+                                        Step::Draw => current = draw_chrome(&mut renderer, &layer)?,
+                                        Step::Hide => renderer.set_drawable_size(tiny, true),
+                                        Step::HideMidFrame => {
+                                            let reading = renderer.sprite_atlas.gpu_reads().read();
+                                            renderer.set_drawable_size(tiny, true);
+                                            drop(reading);
+                                        }
+                                        Step::Idle => renderer.set_drawable_size(tiny, false),
+                                        Step::Show => renderer.set_drawable_size(sizes[full], true),
+                                        Step::Resize => {
+                                            full = 1 - full;
+                                            if !shrunk {
+                                                renderer.set_drawable_size(sizes[full], true);
+                                            }
+                                        }
+                                    }
+                                    shrunk = match step {
+                                        Step::Hide | Step::HideMidFrame | Step::Idle => true,
+                                        Step::Show => false,
+                                        Step::Draw | Step::Resize => shrunk,
+                                    };
+                                    let shown = unsafe { layer.contents() }
+                                        .context("a hidden window went blank")?;
+                                    assert!(
+                                        ptr::eq(&*shown, &*current),
+                                        "{step:?} in {steps:?} replaced the current picture"
+                                    );
+                                    assert!(
+                                        !queue
+                                            .as_ref()
+                                            .is_some_and(|queue| ptr::eq(&*shown, &**queue))
+                                    );
+                                    let held = renderer.chrome_surfaces.0.borrow();
+                                    assert_eq!(held.len(), 1, "{steps:?}");
+                                    assert!(
+                                        !matches!(step, Step::Hide | Step::HideMidFrame)
+                                            || held[0].spares.is_empty(),
+                                        "{steps:?} keeps a spare picture while hidden"
+                                    );
+                                }
+                            }
+                            Ok(())
+                        })
+                    })
+                })
                 .collect();
-            let mut full = 0;
-            renderer.set_drawable_size(sizes[full], true);
-            for _ in 0..3 {
-                draw_chrome(&mut renderer, &layer)?;
-            }
-            let mut current = draw_chrome(&mut renderer, &layer)?;
-            let mut shrunk = false;
-            assert!(!renderer.chrome_surfaces.0.borrow()[0].spares.is_empty());
-            for step in &steps {
-                match step {
-                    Step::Draw if shrunk => {}
-                    Step::Draw => current = draw_chrome(&mut renderer, &layer)?,
-                    Step::Hide => renderer.set_drawable_size(tiny, true),
-                    Step::HideMidFrame => {
-                        let reading = renderer.sprite_atlas.gpu_reads().read();
-                        renderer.set_drawable_size(tiny, true);
-                        drop(reading);
-                    }
-                    Step::Idle => renderer.set_drawable_size(tiny, false),
-                    Step::Show => renderer.set_drawable_size(sizes[full], true),
-                    Step::Resize => {
-                        full = 1 - full;
-                        if !shrunk {
-                            renderer.set_drawable_size(sizes[full], true);
-                        }
-                    }
+            for handle in handles {
+                match handle.join() {
+                    Ok(result) => result?,
+                    Err(panic) => std::panic::resume_unwind(panic),
                 }
-                shrunk = match step {
-                    Step::Hide | Step::HideMidFrame | Step::Idle => true,
-                    Step::Show => false,
-                    Step::Draw | Step::Resize => shrunk,
-                };
-                let shown = unsafe { layer.contents() }.context("a hidden window went blank")?;
-                assert!(
-                    ptr::eq(&*shown, &*current),
-                    "{step:?} in {steps:?} replaced the current picture"
-                );
-                assert!(
-                    !queue
-                        .as_ref()
-                        .is_some_and(|queue| ptr::eq(&*shown, &**queue))
-                );
-                let held = renderer.chrome_surfaces.0.borrow();
-                assert_eq!(held.len(), 1, "{steps:?}");
-                assert!(
-                    !matches!(step, Step::Hide | Step::HideMidFrame) || held[0].spares.is_empty(),
-                    "{steps:?} keeps a spare picture while hidden"
-                );
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]

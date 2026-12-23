@@ -1540,7 +1540,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
     #[allow(missing_docs)]
@@ -1573,6 +1574,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_focused_native_view(&self, _id: Option<crate::NativeViewId>) {}
 
     fn leave_keys_to_pointer(&self, _leaves: bool) {}
+
+    fn keys_are_elsewhere(&self) -> bool {
+        false
+    }
+
+    fn tell_window_manager_focus_moved(&self) {}
+
     /// Registers the callback that decides whether a mouse event at a
     /// position belongs to a native view instead of the window's content.
     fn on_hit_test_native_view(

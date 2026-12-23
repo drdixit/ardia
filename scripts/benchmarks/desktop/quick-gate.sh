@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quick nightly perf gate: a nightly candidate against the previous published nightly, five rows, two interleaved
+# Quick nightly perf gate: a nightly candidate against the previous published nightly, seven rows, two interleaved
 # rounds of `native-bench --quick` under the perflab lock (about 12-15 minutes on mini).
 #
 #   scripts/benchmarks/desktop/quick-gate.sh <candidate: Ardia.app, .dmg or .zip> [options]
@@ -10,7 +10,7 @@
 #     --port <n>             DevTools port for the instances (default 9387)
 #
 # Rows: launch → window shown with its content, tab switch → shown, idle wakeups/s at 1 tab (browser process),
-# profile swipe → main-thread run-loop turn p99, new window → on screen. A row fails when the pooled ranges separate
+# profile swipe → main-thread run-loop turn p99, swipe to an unopened and to an opened profile → page shown, new window → on screen. A row fails when the pooled ranges separate
 # or the candidate is worse in both rounds by more than the control's own round-to-round spread (gate-verdict.mjs).
 # Both copies are signed ad hoc (scratch launches use the mock keychain), so it runs over ssh with a locked keychain.
 # INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group

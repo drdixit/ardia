@@ -44,7 +44,7 @@ use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
 use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
-use crate::sidebar::model::{Sections, clearable, sections};
+use crate::sidebar::model::{Sections, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
@@ -2043,7 +2043,7 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn clear_unpinned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = clearable(&self.state, self.window_id.as_str()).len();
+        let count = ardia_state::tab_use::tabs_to_clear(&self.state, self.window_id.as_str()).len();
         if count == 0 {
             return;
         }
@@ -3686,6 +3686,7 @@ impl BrowserWindowView {
                 if let Some(host) = host {
                     ardia_telemetry::counts::count("page_focus_restored_after_commit");
                     host.focus_page(tab);
+                    window.tell_window_manager_focus_moved();
                 }
             });
             window.request_redraw();
@@ -3798,7 +3799,7 @@ impl BrowserWindowView {
         if window.is_window_active()
             && !self.panel.is_open()
             && self.natives.holds_focus(window, cx)
-            && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
+            && let Some(tab) = self.page_focus_target().map(|tab| tab.id.clone())
         {
             self.focus_engine_page(tab, FocusRestore::None, window, cx);
         }

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -135,13 +136,18 @@ test("every root test lands exactly once with balanced work including shard one'
     if (expected === 12) {
       const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
       for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/agent/run.test.mjs", "scripts/linux/crash-report-test.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs"]) {
+      for (const file of ["scripts/agent/run.test.mjs", "scripts/linux/crash-report-test.test.mjs", "scripts/release/signed-carryover.test.mjs", "scripts/ci/workflow-paths.test.mjs"]) {
         assert.ok(slowest.includes(file), file);
       }
-      assert.ok(fileWeight("scripts/agent/film-flow-windows.test.mjs") >= 30);
+      assert.ok(fileWeight("scripts/release/signed-carryover.test.mjs") <= 60);
+      assert.ok(fileWeight("scripts/agent/kill-while-deleting.test.mjs") >= 20);
       assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/agent/run.test.mjs")),
         buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),
+      );
+      assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/release/signed-carryover.test.mjs")),
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/ci/workflow-paths.test.mjs")),
       );
     }
   }
@@ -294,6 +300,17 @@ test("a pull request that changes any script the entry guard scan reads runs it"
       const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
       assert.ok(full || globs.includes(testFile), file);
     }
+  }
+});
+
+test("a pull request that changes any script the hello scan reads runs it", () => {
+  const testFile = "scripts/lib/control-start.test.mjs";
+  const scan = new RegExp(readFileSync(testFile, "utf8").match(/filter\(\(path\) => \/(.*?)\/\.test\(path\)/)[1]);
+  const scanned = trackedFiles().filter((file) => file.startsWith("scripts/") && scan.test(file));
+  assert.ok(scanned.length > 100 && scanned.some((file) => file.endsWith(".ps1")) && scanned.some((file) => file.startsWith("scripts/agent/")));
+  for (const file of scanned) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.ok(full || globs.includes(testFile), file);
   }
 });
 

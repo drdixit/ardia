@@ -424,6 +424,9 @@ mod linux_host {
             &host, &platform, &engine, required,
         );
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
+        a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
+        a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
+        input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
                 !required,
@@ -1802,6 +1805,67 @@ mod linux_host {
         engine.sync().unwrap();
     }
 
+    fn input_waiting_after_a_late_frame_goes_before_the_hosts_work(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 42);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let heard = heard.clone();
+            move |input| {
+                match input {
+                    PlatformInput::KeyDown(_) => heard.borrow_mut().push("key"),
+                    PlatformInput::MouseDown(_) => heard.borrow_mut().push("click"),
+                    _ => {}
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let window = Rc::new(window);
+        let late_frames = Rc::new(Cell::new(0));
+        let (person, _) = x11rb::connect(None).expect("an X connection for the input");
+        window.on_request_frame(Box::new({
+            let (window, late_frames) = (Rc::downgrade(&window), late_frames.clone());
+            move |_| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                window.schedule_frame();
+                if late_frames.get() == 0 {
+                    click_at(&person, xid, 40, 40);
+                    press_key(&person);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                late_frames.set(late_frames.get() + 1);
+            }
+        }));
+        window.schedule_frame();
+        host.pump_until(|| late_frames.get() > 0, "a late frame");
+        assert_eq!(late_frames.get(), 1);
+        assert!(
+            !host.tasks.borrow().is_empty(),
+            "a frame that is due again lets the host's work run first"
+        );
+        assert_eq!(
+            *heard.borrow(),
+            ["click", "key"],
+            "input that waited for the frame is handled before the host's work"
+        );
+        host.pump_until(|| late_frames.get() > 3, "frames to go on");
+
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
     fn a_window_builds_no_pipelines_until_it_draws(
         host: &PollLoop,
         platform: &Rc<dyn Platform>,
@@ -1842,6 +1906,172 @@ mod linux_host {
         assert!(built() <= 4, "a new opacity rebuilds only what is drawn");
 
         drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_page_waits_for_its_window_while_another_app_has_the_keys(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 40);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(40);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+
+        focus_window(host, engine, xid);
+        focus_window(host, engine, other_app);
+        assert!(window.keys_are_elsewhere());
+        window.set_focused_native_view(Some(id));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), other_app, "another app keeps the keys");
+        focus_window(host, engine, xid);
+        assert_eq!(focus(), page, "the page gets them when its window returns");
+        assert!(!window.keys_are_elsewhere(), "a page's keys are its window's");
+
+        window.set_focused_native_view(None);
+        focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
+        assert!(!window.keys_are_elsewhere(), "no window has the keys");
+        window.set_focused_native_view(Some(id));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "so the page takes them");
+
+        focus_window(host, engine, engine.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        engine.destroy_window(page).unwrap();
+        engine.destroy_window(other_app).unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+    ) {
+        let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
+        let (window, xid) = open_window(platform, 43);
+        host.pump_until(|| is_viewable(&manager, xid), "the GPUI window to map");
+        manager
+            .change_window_attributes(
+                xid,
+                &xproto::ChangeWindowAttributesAux::new()
+                    .event_mask(xproto::EventMask::PROPERTY_CHANGE),
+            )
+            .unwrap();
+        let page = create_page(&manager);
+        let id = NativeViewId::for_test(43);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(&manager, page), "the page to show");
+        let dialog = create_page(&manager);
+        manager.map_window(dialog).unwrap();
+        manager.sync().unwrap();
+        let focus = || manager.get_input_focus().unwrap().reply().unwrap().focus;
+        let atom = |name: &[u8]| {
+            let cookie = manager.intern_atom(false, name).unwrap();
+            cookie.reply().unwrap().atom
+        };
+        let (focus_moved, clock) = (atom(b"_ARDIA_FOCUS_MOVED"), atom(b"_TEST_CLOCK"));
+        let ask_time = || {
+            manager
+                .change_property8(
+                    xproto::PropMode::APPEND,
+                    xid,
+                    clock,
+                    xproto::AtomEnum::STRING,
+                    &[],
+                )
+                .unwrap();
+        };
+        ask_time();
+        let last_time_seen = Cell::new(x11rb::CURRENT_TIME);
+        let times_told = || {
+            manager.sync().unwrap();
+            let mut told = 0;
+            while let Some(event) = manager.poll_for_event().unwrap() {
+                if let Event::PropertyNotify(event) = event {
+                    last_time_seen.set(event.time);
+                    told += usize::from(event.atom == focus_moved);
+                }
+            }
+            told
+        };
+        let (engine, _) = x11rb::connect(None).expect("an X connection for the engine");
+        let page_from_gpui = || window.set_focused_native_view(Some(id));
+        let fields_from_gpui = || window.set_focused_native_view(None);
+        let page_from_the_engine = || {
+            engine
+                .set_input_focus(xproto::InputFocus::PARENT, page, x11rb::CURRENT_TIME)
+                .unwrap();
+            engine.sync().unwrap();
+        };
+        let moves: [(&str, &dyn Fn()); 3] = [
+            ("GPUI to the page", &page_from_gpui),
+            ("GPUI to its own fields", &fields_from_gpui),
+            ("the engine to the page", &page_from_the_engine),
+        ];
+
+        for (from, move_focus) in moves {
+            focus_window(host, &manager, xid);
+            times_told();
+            move_focus();
+            host.pump_for(Duration::from_millis(300));
+            assert_ne!(focus(), dialog);
+            let told = times_told();
+            assert_ne!(last_time_seen.get(), x11rb::CURRENT_TIME);
+            manager
+                .set_input_focus(xproto::InputFocus::PARENT, dialog, last_time_seen.get())
+                .unwrap();
+            manager.sync().unwrap();
+            assert_eq!(focus(), dialog, "the dialog gets the keys after {from}");
+            assert_eq!(told, 1, "the window manager hears of {from} once");
+        }
+
+        let time_now = || {
+            ask_time();
+            times_told();
+            last_time_seen.get()
+        };
+        for (keys_go_to, page_has_them) in [("the page", true), ("its own fields", false)] {
+            window.set_focused_native_view(page_has_them.then_some(id));
+            focus_window(host, &manager, dialog);
+            manager
+                .set_input_focus(xproto::InputFocus::PARENT, xid, time_now())
+                .unwrap();
+            manager.sync().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            let asked_for_the_dialog = time_now();
+            std::thread::sleep(Duration::from_millis(20));
+            host.pump_for(Duration::from_millis(100));
+            assert_ne!(focus(), xid, "Ardia moved the keys to {keys_go_to}");
+            assert_eq!(focus() == page, page_has_them);
+            manager
+                .set_input_focus(xproto::InputFocus::PARENT, dialog, asked_for_the_dialog)
+                .unwrap();
+            manager.sync().unwrap();
+            assert_eq!(
+                focus(),
+                dialog,
+                "a request already on its way beats Ardia's move to {keys_go_to}"
+            );
+        }
+
+        focus_window(host, &manager, manager.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        manager.destroy_window(page).unwrap();
+        manager.destroy_window(dialog).unwrap();
+        manager.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
     }
 
