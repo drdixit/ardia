@@ -1513,7 +1513,7 @@ impl AppCoordinator {
                     .webkit
                     .engine_back
                     .insert(tab.clone(), vec![(from, mv.previous.clone())]);
-                me.show_back(&tab);
+                me.show_back(&tab, true);
             }
             me.settle_pending_move(&tab);
         });

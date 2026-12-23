@@ -10,11 +10,11 @@ use ardia_state::{Action, TabId};
 use crate::coordinator::AppCoordinator;
 
 impl AppCoordinator {
-    pub(super) fn show_back(&self, tab: &TabId) {
+    pub(super) fn show_back(&self, tab: &TabId, on: bool) {
         self.dispatch_quietly(Action::UpdatePage {
             tab: tab.clone(),
             update: PageUpdate {
-                can_go_back: Some(true),
+                can_go_back: Some(on),
                 ..PageUpdate::default()
             },
         });
@@ -52,7 +52,7 @@ impl AppCoordinator {
                 .or_default()
                 .extend(before);
         }
-        self.show_back(tab);
+        self.show_back(tab, true);
     }
 
     pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
@@ -168,6 +168,7 @@ impl AppCoordinator {
             if held.is_some() {
                 me.watch_first_paint(&tab);
             }
+            me.show_back(&tab, me.engine_back_of(&tab).is_some());
             me.mark_dirty();
         });
         true

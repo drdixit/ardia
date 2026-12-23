@@ -1692,20 +1692,22 @@ fn site_moves_back_after_the_webkit_offer_walks_the_pages_before_it() {
         (WATCH.into(), PageEngine::Webkit, true)
     );
     assert!(back(&lab, &tab));
-    let (url, engine, _) = heading_for(&lab, &tab);
+    let (url, engine, shows_back) = heading_for(&lab, &tab);
     assert_eq!(
         (url.as_str(), engine),
         (LIST, PageEngine::Webkit),
         "a page of the same site follows the rule the offer set"
     );
+    assert!(shows_back, "the first page is still behind this one");
     assert!(back(&lab, &tab));
-    let (url, engine, _) = heading_for(&lab, &tab);
+    let (url, engine, shows_back) = heading_for(&lab, &tab);
     assert_eq!(
         (url.as_str(), engine),
         (FIRST, PageEngine::Chromium),
         "a page of another site opens where it was"
     );
-    assert!(!back(&lab, &tab), "nothing is left before the first page");
+    assert!(!shows_back, "nothing is left before the first page");
+    assert!(!back(&lab, &tab));
 }
 
 #[test]
