@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ardia_state::actions::Topics;
 use ardia_state::{BrowserState, Interest, Subscription};
 use ardia_sync::early_closes::EarlyClose;
+use ardia_sync::pin_choices::{EarlyChoices, choice_marks, writing_from_sync};
 use parking_lot::Mutex;
 
 use super::super::SyncEngine;
@@ -10,8 +11,14 @@ use super::super::adapters::pinned::open_tabs::closed_open_tabs;
 use super::paused::Load;
 use crate::coordinator::AppCoordinator;
 
+#[derive(Default)]
+struct Noted {
+    closes: Vec<EarlyClose>,
+    moved: EarlyChoices,
+}
+
 pub struct EarlyWatch {
-    closes: Arc<Mutex<Vec<EarlyClose>>>,
+    noted: Arc<Mutex<Noted>>,
     _subscription: Subscription,
 }
 
@@ -20,8 +27,8 @@ pub(crate) fn watch_closes_before_sync(coordinator: &AppCoordinator) {
         return;
     }
     let before = Mutex::new(coordinator.store.read(BrowserState::tab_diff_snapshot));
-    let closes = Arc::new(Mutex::new(Vec::new()));
-    let seen = closes.clone();
+    let noted = Arc::new(Mutex::new(Noted::default()));
+    let seen = noted.clone();
     let me = coordinator.weak();
     let topics = Topics::TABS
         | Topics::PROFILES
@@ -38,11 +45,16 @@ pub(crate) fn watch_closes_before_sync(coordinator: &AppCoordinator) {
             let at = crate::live::now_ms();
             let closed = closed_open_tabs(&prev, &update.state, quitting).into_iter();
             let closed = closed.filter(|(profile, _)| !profile.is_incognito());
-            seen.lock()
+            let mut seen = seen.lock();
+            seen.closes
                 .extend(closed.map(|(profile, key)| (profile, key, at)));
+            if !writing_from_sync() {
+                let moved = choice_marks(&prev, &update.state).into_iter();
+                seen.moved.extend(moved.map(|mark| (mark, at)));
+            }
         });
     coordinator.bridge.lock().sync_init.early = Some(EarlyWatch {
-        closes,
+        noted,
         _subscription: subscription,
     });
 }
@@ -53,8 +65,10 @@ pub(super) fn hand_over(coordinator: &AppCoordinator, engine: &SyncEngine) {
         let resumed = bridge.sync_init.load == Load::Resumed;
         (bridge.sync_init.early.take(), resumed)
     };
-    let closes = early.map(|early| std::mem::take(&mut *early.closes.lock()));
-    engine.hold_early_closes(closes.unwrap_or_default(), resumed);
+    let noted = early.map(|early| std::mem::take(&mut *early.noted.lock()));
+    let Noted { closes, moved } = noted.unwrap_or_default();
+    engine.note_early_pin_choices(moved);
+    engine.hold_early_closes(closes, resumed);
 }
 
 #[cfg(test)]
@@ -112,9 +126,18 @@ mod tests {
             store.dispatch(close).unwrap();
         }
         let bridge = app.bridge.lock();
-        let noted = bridge.sync_init.early.as_ref().unwrap().closes.lock();
-        let keys: Vec<&str> = noted.iter().map(|(_, key, _)| key.as_str()).collect();
+        let noted = bridge.sync_init.early.as_ref().unwrap().noted.lock();
+        let keys: Vec<&str> = noted
+            .closes
+            .iter()
+            .map(|(_, key, _)| key.as_str())
+            .collect();
         assert_eq!(keys, [closed[1].as_str()], "only the ordinary tab");
-        assert!(noted.iter().all(|(profile, _, _)| !profile.is_incognito()));
+        assert!(
+            noted
+                .closes
+                .iter()
+                .all(|(profile, _, _)| !profile.is_incognito())
+        );
     }
 }

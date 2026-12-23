@@ -2,10 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::groups::TabGroup;
+use ardia_state::sync_engine::Clock;
 use ardia_state::tabs::Tab;
-use ardia_state::{BrowserState, ProfileId, TabId};
+use ardia_state::{BrowserState, BrowserStore, Millis, ProfileId, TabId};
 use serde_json::{Map, Value};
 
+use super::SyncEngine;
 use super::adapters::pinned::area::{anchors_of, area_keys, pinned_blocks};
 use super::adapters::pinned::{group_choice_key, home_window, order_choice_key, place_choice_key};
 
@@ -202,10 +204,45 @@ pub fn with_marks(
     Some(next)
 }
 
+pub(crate) fn save(store: &BrowserStore, marks: &[(ProfileId, String)], stamps: &[String]) {
+    from_sync(|| {
+        store.edit(|current| {
+            let mut stamps = stamps.iter().cloned();
+            let mut stamp = || stamps.next().unwrap_or_default();
+            with_marks(current, marks, &mut stamp).map(|next| (next, ()))
+        })
+    });
+}
+
+pub type EarlyChoices = HashMap<(ProfileId, String), Millis>;
+
+impl SyncEngine {
+    pub fn note_early_pin_choices(&self, moved: EarlyChoices) {
+        if moved.is_empty() || !self.enabled() {
+            return;
+        }
+        let (device, saved_clock) = {
+            let doc = self.doc.lock();
+            (doc.device_id.clone().unwrap_or_default(), doc.clock.clone())
+        };
+        let stamp = |moved_at: Millis| {
+            let then = Arc::new(move || moved_at);
+            Clock::with_clock(&device, saved_clock.as_deref(), then).tick()
+        };
+        let (marks, stamps): (Vec<_>, Vec<String>) = moved
+            .into_iter()
+            .map(|(mark, at)| (mark, stamp(at)))
+            .unzip();
+        let mut clock = self.edit_clock.lock();
+        stamps.iter().for_each(|stamp| clock.observe(stamp));
+        drop(clock);
+        save(self.host.store(), &marks, &stamps);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ardia_state::BrowserStore;
     use ardia_state::actions::{Action, NewTab};
     use ardia_state::ids::IdGen;
     use ardia_state::model::TabPin;

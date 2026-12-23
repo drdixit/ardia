@@ -2659,15 +2659,7 @@ impl SyncEngine {
             marks.iter().map(|_| clock.tick()).collect()
         };
         let store = self.host.store().clone();
-        let apply = move || {
-            pin_choices::from_sync(|| {
-                store.edit(|current| {
-                    let mut stamps = stamps.iter().cloned();
-                    let mut stamp = || stamps.next().unwrap_or_default();
-                    pin_choices::with_marks(current, &marks, &mut stamp).map(|next| (next, ()))
-                })
-            });
-        };
+        let apply = move || pin_choices::save(&store, &marks, &stamps);
         if self.host.has_main() {
             self.host.post(move |_| apply());
         } else {

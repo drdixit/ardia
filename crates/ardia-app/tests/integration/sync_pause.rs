@@ -30,6 +30,8 @@ use serde_json::json;
 
 use crate::common::{fresh_state, poll_until, pump_until};
 
+mod moved_pins;
+
 const KEY: &str = "sync-key-dev";
 const COUNT: &str = "launch-sync.json";
 

@@ -395,6 +395,45 @@ fn pin_choices_off_and_edit_clock_locking() {
 }
 
 #[test]
+fn a_pin_moved_before_sync_had_loaded_is_stamped_between_what_was_seen_and_the_next_move() {
+    let folder = tempfile::tempdir().unwrap();
+    let stamp_of = |m: &Mac, tab: &TabId| {
+        let state = m.store.snapshot();
+        let choices = state.persisted.pin_choices.get("default");
+        choices.and_then(|c| c.get(tab.as_str())?.as_str().map(str::to_owned))
+    };
+    let set_pin = |m: &Mac, tab: &TabId, pin: TabPin| {
+        let before = m.store.snapshot();
+        let (tab, pin) = (tab.clone(), Some(pin));
+        m.store.dispatch(Action::SetPin { tab, pin }).unwrap();
+        (before, m.store.snapshot())
+    };
+    for sync_is_on in [false, true] {
+        let m = mac("early-pins");
+        if sync_is_on {
+            m.turn_on_dir(folder.path());
+        }
+        let tab = add_tab(&m, "https://a.example/");
+        set_pin(&m, &tab, TabPin::TILE);
+        let moved_at = super::now_ms() - 60_000;
+        let hour = 3_600_000;
+        let seen = ardia_state::sync_engine::format_hlc(moved_at + hour, 5, "ahead");
+        m.engine.doc.lock().clock = Some(seen.clone());
+        let mark = (ProfileId::new("default"), tab.as_str().to_owned());
+        m.engine
+            .note_early_pin_choices([(mark, moved_at)].into_iter().collect());
+        let early = stamp_of(&m, &tab);
+        assert_eq!(early.is_some(), sync_is_on, "{early:?}");
+        let Some(early) = early else { continue };
+        assert!(early > seen, "{early} loses to {seen}, seen before it");
+        let (before, after) = set_pin(&m, &tab, TabPin::Row);
+        m.engine.note_pin_choices(&before, &after);
+        let next = stamp_of(&m, &tab).unwrap();
+        assert!(next > early, "{next} isn't newer than {early}");
+    }
+}
+
+#[test]
 fn sync_settings_never_wait_for_cycle_or_lose_to_stale_publication() {
     let hist = |m: &Mac| {
         let d = m.engine.doc.lock().types.get("history").copied();
