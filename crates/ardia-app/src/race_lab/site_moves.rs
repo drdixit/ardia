@@ -1635,3 +1635,148 @@ fn site_moves_a_mode_switch_reads_every_page_it_holds_at_once() {
         assert_eq!(engine_of(&lab, tab), PageEngine::Webkit);
     }
 }
+
+const FIRST: &str = "https://first.example/";
+const LIST: &str = "https://video.example/list";
+const WATCH: &str = "https://video.example/watch";
+
+fn visit(lab: &Lab, tab: &TabId, url: &str) {
+    let page = lab.app.engine_tab(tab).expect("a Chromium page");
+    lab.engine.push_same_document(page, url).unwrap();
+    lab.settle();
+}
+
+fn after_two_pages(lab: &Lab) -> TabId {
+    let tab = lab.open(FIRST);
+    visit(lab, &tab, LIST);
+    visit(lab, &tab, WATCH);
+    tab
+}
+
+fn heading_for(lab: &Lab, tab: &TabId) -> (String, PageEngine, bool) {
+    let state = lab.state();
+    let listed = state.tab(tab.as_str()).expect("the tab");
+    (
+        listed
+            .live
+            .navigation
+            .clone()
+            .unwrap_or_else(|| listed.url.clone()),
+        engine_of(lab, tab),
+        listed.live.can_go_back,
+    )
+}
+
+fn back(lab: &Lab, tab: &TabId) -> bool {
+    let went = lab.app.go_back_across_engines(tab);
+    settle_a_while(lab);
+    went
+}
+
+fn open_in_webkit(lab: &Lab, tab: &TabId) {
+    lab.app.toggle_engine_of(tab);
+    settle_a_while(lab);
+    assert_eq!(engine_of(lab, tab), PageEngine::Webkit);
+}
+
+#[test]
+fn site_moves_back_after_the_webkit_offer_walks_the_pages_before_it() {
+    let (_offered, lab) = webkit_lab(json!({ "offerWebKitForProtectedVideo": true }));
+    let tab = after_two_pages(&lab);
+    refuse_video(&lab, &tab);
+    assert!(lab.app.engine_offer_of(&tab).is_some());
+    lab.app.answer_engine_offer(&tab, true, false);
+    settle_a_while(&lab);
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (WATCH.into(), PageEngine::Webkit, true)
+    );
+    assert!(back(&lab, &tab));
+    let (url, engine, _) = heading_for(&lab, &tab);
+    assert_eq!(
+        (url.as_str(), engine),
+        (LIST, PageEngine::Webkit),
+        "a page of the same site follows the rule the offer set"
+    );
+    assert!(back(&lab, &tab));
+    let (url, engine, _) = heading_for(&lab, &tab);
+    assert_eq!(
+        (url.as_str(), engine),
+        (FIRST, PageEngine::Chromium),
+        "a page of another site opens where it was"
+    );
+    assert!(!back(&lab, &tab), "nothing is left before the first page");
+}
+
+#[test]
+fn site_moves_back_after_the_menu_opened_a_page_in_webkit_returns_to_chromium() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = after_two_pages(&lab);
+    open_in_webkit(&lab, &tab);
+    assert!(heading_for(&lab, &tab).2);
+    assert!(back(&lab, &tab));
+    let (url, engine, _) = heading_for(&lab, &tab);
+    assert_eq!((url.as_str(), engine), (LIST, PageEngine::Chromium));
+}
+
+#[test]
+fn site_moves_back_after_a_protected_video_moved_by_itself_returns_to_the_page_before() {
+    let (_offered, lab) = webkit_lab(json!({ "protectedVideoInWebKit": true }));
+    let run = moves_on(&lab, "{search}/");
+    hold(&lab, &run);
+    visit(&lab, &run.tab, "https://www.netflix.com/title/1");
+    release(&lab, &run);
+    refuse_video(&lab, &run.tab);
+    settle_a_while(&lab);
+    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
+    assert!(back(&lab, &run.tab));
+    let (url, engine, _) = heading_for(&lab, &run.tab);
+    assert_eq!(
+        (url, engine),
+        (format!("{}/", run.search), PageEngine::Chromium)
+    );
+}
+
+#[test]
+fn site_moves_a_first_page_opened_in_webkit_has_nothing_to_go_back_to() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = lab.open(WATCH);
+    open_in_webkit(&lab, &tab);
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert!(!back(&lab, &tab));
+}
+
+#[test]
+fn site_moves_the_pages_before_a_move_go_with_the_tab_and_with_the_engine_mode() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let closed = after_two_pages(&lab);
+    open_in_webkit(&lab, &closed);
+    assert!(lab.app.engine_back_of(&closed).is_some());
+    let kept = after_two_pages(&lab);
+    open_in_webkit(&lab, &kept);
+    lab.close(&closed);
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&closed), None);
+    lab.app
+        .change_engine_mode(ardia_state::settings::EngineMode::Webkit);
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&kept), None);
+}
+
+#[test]
+fn site_moves_a_tab_closed_during_its_move_leaves_no_pages_behind() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = after_two_pages(&lab);
+    hold_page_reads(&lab);
+    lab.app.toggle_engine_of(&tab);
+    lab.settle();
+    assert!(
+        !lab.held_replies().is_empty(),
+        "the move waits for the page"
+    );
+    lab.close(&tab);
+    lab.engine.gate().release_all();
+    lab.engine.gate().stop_holding();
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+}

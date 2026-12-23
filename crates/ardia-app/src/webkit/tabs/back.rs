@@ -1,0 +1,186 @@
+use std::sync::Arc;
+
+use ardia_state::actions::PageUpdate;
+use ardia_state::engines::{
+    self, can_switch_engine, chosen_engine, mode_engine_for, needs_chromium, site_of,
+};
+use ardia_state::model::PageEngine;
+use ardia_state::{Action, TabId};
+
+use crate::coordinator::AppCoordinator;
+
+impl AppCoordinator {
+    pub(super) fn show_back(&self, tab: &TabId) {
+        self.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                can_go_back: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+    }
+
+    pub(super) fn chromium_pages_before(&self, tab: &TabId) -> Vec<(PageEngine, String)> {
+        let entries = self
+            .engine_tab(tab)
+            .and_then(|page| self.engine()?.navigation_entries(page).ok())
+            .unwrap_or_default();
+        let Some(current) = entries.iter().position(|entry| entry.current) else {
+            return Vec::new();
+        };
+        entries
+            .into_iter()
+            .take(current)
+            .filter(|entry| {
+                entry.committed && (can_switch_engine(&entry.url) || needs_chromium(&entry.url))
+            })
+            .map(|entry| (PageEngine::Chromium, entry.url))
+            .collect()
+    }
+
+    pub(super) fn keep_pages_before(&self, tab: &TabId, before: Vec<(PageEngine, String)>) {
+        if before.is_empty() {
+            return;
+        }
+        {
+            let mut bridge = self.bridge.lock();
+            bridge.webkit.real_can_go_back.remove(tab);
+            bridge
+                .webkit
+                .engine_back
+                .entry(tab.clone())
+                .or_default()
+                .extend(before);
+        }
+        self.show_back(tab);
+    }
+
+    pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
+        self.bridge
+            .lock()
+            .webkit
+            .engine_back
+            .get(tab)?
+            .last()
+            .cloned()
+    }
+
+    fn forget_last_page_before(&self, tab: &TabId) {
+        let mut bridge = self.bridge.lock();
+        if let Some(pages) = bridge.webkit.engine_back.get_mut(tab) {
+            pages.pop();
+            if pages.is_empty() {
+                bridge.webkit.engine_back.remove(tab);
+            }
+        }
+    }
+
+    pub(crate) fn adjust_page_update(&self, tab: &TabId, update: &mut PageUpdate) {
+        crate::webkit::swap::hold(tab, update);
+        if let Some(real) = update.can_go_back {
+            let mut bridge = self.bridge.lock();
+            bridge.webkit.real_can_go_back.insert(tab.clone(), real);
+            if !real && bridge.webkit.engine_back.contains_key(tab) {
+                update.can_go_back = Some(true);
+            }
+        }
+    }
+
+    pub(crate) fn go_back_across_engines(&self, tab: &TabId) -> bool {
+        let Some(kept) = self.engine_back_of(tab) else {
+            return false;
+        };
+        let (kept_engine, url) = kept.clone();
+        let state = self.store().snapshot();
+        let Some(listed) = state.tab(tab.as_str()) else {
+            return false;
+        };
+        if self
+            .bridge
+            .lock()
+            .webkit
+            .real_can_go_back
+            .get(tab)
+            .copied()
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        let site = site_of(&url);
+        let same_site = site.is_some() && site == site_of(engines::current_url(listed));
+        let engine = chosen_engine(&state.settings, &url)
+            .filter(|_| same_site)
+            .unwrap_or(kept_engine);
+        let forced = mode_engine_for(&state, listed, &url);
+        if forced.is_some_and(|forced| forced != engine) {
+            self.bridge.lock().webkit.engine_back.remove(tab);
+            return false;
+        }
+        let Some(me) = self.weak().upgrade() else {
+            return false;
+        };
+        let from = engines::current_url(listed).to_owned();
+        let navigation = listed.live.navigation.clone();
+        let window = listed.window_id.clone();
+        let asks = state.settings.engine_switch_asks_about_unsaved_work;
+        let unsaved = asks.then(|| self.has_unsaved_work(tab));
+        let tab = tab.clone();
+        self.spawn(async move {
+            let still = |me: &Arc<Self>| {
+                let state = me.store().snapshot();
+                state.tab(tab.as_str()).is_some_and(|now| {
+                    engines::current_url(now) == from && now.live.navigation == navigation
+                }) && me.engine_back_of(&tab).as_ref() == Some(&kept)
+            };
+            if let Some(unsaved) = unsaved
+                && unsaved.await
+            {
+                if !still(&me) {
+                    return;
+                }
+                let (title, message, confirm) = confirm_for_back(engine);
+                if !me
+                    .ask_confirm(Some(window), title, message, confirm)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            if !still(&me) {
+                return;
+            }
+            let held = me.hold_page_for_swap(&tab, engine, &url, false).await;
+            if !still(&me) {
+                me.drop_swap(&tab, held);
+                return;
+            }
+            me.forget_last_page_before(&tab);
+            me.dispatch_quietly(Action::SetEngine {
+                tab: tab.clone(),
+                engine: Some(engine),
+            });
+            me.drop_live_page(&tab);
+            me.dispatch_quietly(Action::Navigate {
+                tab: tab.clone(),
+                input: url.clone(),
+            });
+            if held.is_some() {
+                me.watch_first_paint(&tab);
+            }
+            me.mark_dirty();
+        });
+        true
+    }
+}
+
+pub fn confirm_for_back(engine: PageEngine) -> (String, String, String) {
+    (
+        "Go back to the previous page?".to_owned(),
+        format!(
+            "It opens in {}, so changes you made on this page may not be saved.",
+            engines::engine_name(engine)
+        ),
+        "Go Back".to_owned(),
+    )
+}
