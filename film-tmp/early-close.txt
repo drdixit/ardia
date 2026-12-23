@@ -1,0 +1,23 @@
+prepare no-arc
+prepare open-tabs
+prepare sync-on
+prepare other-joins
+prepare crash-twice
+0 say Two computers share their open tabs. Two starts were killed, so sync is paused here (not shown).
+10 open
+0 say While sync is paused, "Old shopping list" is closed on this computer.
+4 click shopping list
+4 key ctrl+w
+1 tabs after the close
+3 hold
+0 say Two minutes after the start, sync runs again by itself. (More than a minute is cut.)
+0 skip-until 114
+16 hold
+0 say Before: the closed tab came back. After: it stays closed.
+1 tabs after the round
+7 hold
+0 say Now the other computer. Before: it still has the tab. After: it was closed there too.
+7 quit
+14 open-other
+1 tabs on the other computer
+7 hold
