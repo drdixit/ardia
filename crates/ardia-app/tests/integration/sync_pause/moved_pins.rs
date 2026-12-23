@@ -135,3 +135,85 @@ fn a_pin_moved_and_then_removed_in_a_pause_stays_gone() {
         assert!(!holds_pin(&row.shared.other, &row.key), "parked there");
     }
 }
+
+const THIRD: &str = "https://third.example/";
+
+fn pinned_group(app: &AppCoordinator) -> Option<(String, BTreeSet<String>)> {
+    let state = app.store().snapshot();
+    let group = state.groups.values().find(|group| group.pinned)?;
+    let urls = group.tab_ids.iter().map(|id| state.tabs[id].url.clone());
+    Some((group.name.clone(), urls.collect()))
+}
+
+fn group_of(name: &str, pages: &[&str]) -> Option<(String, BTreeSet<String>)> {
+    let pages = pages.iter().map(|page| (*page).to_owned()).collect();
+    Some((name.to_owned(), pages))
+}
+
+fn tab_at(app: &AppCoordinator, url: &str) -> ardia_state::TabId {
+    let state = app.store().snapshot();
+    let tab = state.tabs.values().find(|tab| tab.url == url);
+    tab.expect("the page is open").id.clone()
+}
+
+#[test]
+fn a_parked_group_that_a_window_brings_back_in_a_pause_is_no_move() {
+    let shared = two_computers(false);
+    let app = started(unstarted_with(
+        shared.dir(),
+        "group",
+        shared.session.clone(),
+    ));
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    open_page(&app, THIRD);
+    let pin_together = Action::GroupTabs {
+        tabs: [KEPT, CLOSED, THIRD].map(|url| tab_at(&app, url)).to_vec(),
+        name: "Old name".into(),
+        pinned: true,
+    };
+    app.store().dispatch(pin_together).unwrap();
+    let old = group_of("Old name", &[KEPT, CLOSED, THIRD]);
+    sync_until(&[&app, &shared.other], "the group arrives", || {
+        pinned_group(&shared.other) == old
+    });
+    rounds(&[&app, &shared.other], 2);
+    close_windows_with_the_pages_last(&app);
+    let session = (*app.store().snapshot()).clone();
+    let parked = &session.persisted.parked_pins[&ProfileId::new("default")];
+    assert_eq!((parked.groups.len(), parked.tabs.len()), (1, 3), "parked");
+    assert!(main_windows(&app).is_empty(), "no window is left");
+    pin(&shared.other, PIN);
+    sync_until(&[&app, &shared.other], "sync saves again", || {
+        app.store().snapshot().sync_mark() != session.sync_mark()
+    });
+    rounds(&[&app], 1);
+    shared.quit(&app);
+
+    let state = shared.other.store().snapshot();
+    let group = state.groups.values().find(|group| group.pinned).unwrap();
+    let rename = Action::UpdateGroup {
+        group: group.id.clone(),
+        patch: ardia_state::actions::GroupPatch {
+            name: Some("New name".into()),
+            ..Default::default()
+        },
+    };
+    shared.other.store().dispatch(rename).unwrap();
+    let take_out = Action::SetPin {
+        tab: tab_at(&shared.other, THIRD),
+        pin: Some(TabPin::Row),
+    };
+    shared.other.store().dispatch(take_out).unwrap();
+    let new = group_of("New name", &[KEPT, CLOSED]);
+    assert_eq!(pinned_group(&shared.other), new, "changed there");
+    rounds(&[&shared.other], 2);
+
+    let app = shared.start_paused("paused", session);
+    assert_eq!(pinned_group(&app), old, "the new window has the old group");
+    sync_now(&app);
+    rounds(&[&app, &shared.other], 3);
+    let groups = [&app, &shared.other].map(|app| pinned_group(app));
+    assert_eq!(groups, [new.clone(), new], "the changes made there");
+    app.begin_shutdown();
+    shared.other.begin_shutdown();
+}
