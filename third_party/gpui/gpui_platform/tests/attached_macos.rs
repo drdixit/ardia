@@ -1583,6 +1583,8 @@ mod macos {
     unsafe extern "C" {
         fn CGEventCreateCopy(event: *mut CGEvent) -> *mut CGEvent;
         fn CGEventSetType(event: *mut CGEvent, event_type: u32);
+        fn CGEventGetLocation(event: *mut CGEvent) -> Point;
+        fn CGEventSetLocation(event: *mut CGEvent, location: Point);
         fn CGEventSetIntegerValueField(event: *mut CGEvent, field: u32, value: i64);
         fn CGEventSetDoubleValueField(event: *mut CGEvent, field: u32, value: f64);
         fn CFRelease(object: *mut CGEvent);
@@ -1646,9 +1648,25 @@ mod macos {
             let gesture = CGEventCreateCopy(template);
             CGEventSetType(gesture, GESTURE_EVENT_TYPE);
             set_fields(gesture);
-            let event: *mut AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: gesture];
+            let landed = || -> (Retained<AnyObject>, Point) {
+                let event: *mut AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: gesture];
+                let event = Retained::retain(event).expect("a gesture event");
+                let at = msg_send![&*event, locationInWindow];
+                (event, at)
+            };
+            let (_, missed) = landed();
+            let on_screen = CGEventGetLocation(gesture);
+            CGEventSetLocation(
+                gesture,
+                Point {
+                    x: on_screen.x + x - missed.x,
+                    y: on_screen.y + missed.y - y,
+                },
+            );
+            let (event, at) = landed();
             CFRelease(gesture);
-            Retained::retain(event).expect("a gesture event")
+            assert_eq!((at.x, at.y), (x, y), "the event is where the test put it");
+            event
         }
     }
 
