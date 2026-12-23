@@ -103,6 +103,7 @@ mod macos {
         }
         if std::env::args().any(|arg| arg == "--cv-display-link") {
             cv_display_link_fallback_renders_and_handles_occlusion();
+            a_direct_frame_keeps_the_cv_display_link();
             a_frame_moves_the_traffic_lights_as_it_presents(113);
             return;
         }
@@ -2735,6 +2736,39 @@ mod macos {
             set_host_visible(&host, false);
             assert_eq!(window.debug_state()["frame_source"]["attached"], false);
         }
+    }
+
+    fn a_direct_frame_keeps_the_cv_display_link() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 114, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
+        scene.finish();
+        let (draws, mut drew) = counter();
+        let weak = Rc::downgrade(&window);
+        window.on_request_frame(Box::new(move |_| {
+            if let Some(window) = weak.upgrade()
+                && drawn(&*window, &scene)
+            {
+                drew();
+            }
+        }));
+        set_host_visible(&host, true);
+        window.draw_with_next_commit();
+        assert!(run_main_queue_until(|| draws.get() > 0));
+        run_main_queue(0.1);
+        let before = draws.get();
+        window.frame_waker().unwrap()();
+        assert!(
+            run_main_queue_until(|| draws.get() > before),
+            "a window that drew one frame directly still draws its next change: {}",
+            window.debug_state()
+        );
+        set_host_visible(&host, false);
+        drop(window);
+        drain_window_teardown(platform.as_ref());
     }
 
     fn a_frame_moves_the_traffic_lights_as_it_presents(id: u64) {
