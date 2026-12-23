@@ -1,0 +1,16 @@
+[package]
+name = "wgpu-shared-queue"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pollster = "0.4"
+raw-window-handle = "0.6"
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "gles", "vulkan", "wgsl"] }
+x11rb = { version = "0.13.1", features = ["allow-unsafe-code"] }
+
+[profile.release]
+debug = 1
