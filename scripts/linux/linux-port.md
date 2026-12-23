@@ -2068,7 +2068,7 @@ longer reached from the GPUI app.
   `content-blocker` check fails a package whose `js/background.js` lacks this delay or the 600 s update delay after
   launch, or whose blocker has no seed that `js/start.js` loads.
   An update that changes only the blocker's version builds this engine again from the compiled lists it already has and
-  compiles only My filters again; a changed `compiledMagic` compiles every list again (#PRNUM).
+  compiles only My filters again; a changed `compiledMagic` compiles every list again (#14930).
 
 ### Memory Saver
 
