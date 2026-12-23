@@ -2067,6 +2067,8 @@ longer reached from the GPUI app.
   blocking listener: first tab paint was about 3.8 s instead of 2.0 s on an existing profile. The smoke test's
   `content-blocker` check fails a package whose `js/background.js` lacks this delay or the 600 s update delay after
   launch, or whose blocker has no seed that `js/start.js` loads.
+  An update that changes only the blocker's version builds this engine again from the compiled lists it already has and
+  compiles only My filters again; a changed `compiledMagic` compiles every list again (#PRNUM).
 
 ### Memory Saver
 
