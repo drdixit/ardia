@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ardia_state::{Action, GroupId, TabId};
-use gpui::{Bounds, Pixels, TestAppContext, point, px};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, point, px};
 
 use crate::UiHost;
 use crate::sidebar::paint_log::{self, Mark, Painted};
 use crate::sidebar::{motion_clock, scroll_edge};
-use crate::tests::support::{Browser, SteppedClock};
+use crate::tests::support::{Browser, SteppedClock, tab_row_selector};
 
 const FRAME: Duration = Duration::from_millis(8);
 const FRAMES: usize = 24;
@@ -241,6 +241,38 @@ fn closing_the_last_row_at_the_bottom_glides_the_rows_above_down(cx: &mut TestAp
         travels_in_one_motion("close at the bottom", tab, &before, &frames, &after);
     }
     paint_log::record(false);
+}
+
+#[gpui::test]
+fn a_second_click_on_close_lands_on_the_row_still_sliding_up(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let mut rows = tabs(&browser, cx, 4);
+    browser.settle_rows(cx);
+    let row = |browser: &Browser, cx: &mut TestAppContext, tab: &TabId| {
+        browser.drawn(cx, tab_row_selector(tab))
+    };
+    rows.sort_by_key(|tab| f32::from(row(&browser, cx, tab).origin.y) as i32);
+    browser.activate_tab(cx, &rows[3]);
+    browser.settle_rows(cx);
+    let over = row(&browser, cx, &rows[0]).center();
+    browser
+        .visual(cx)
+        .simulate_mouse_move(over, None, Modifiers::none());
+    browser.redraw(cx);
+    let close = browser.drawn(cx, "row-close").center();
+    browser.click_at(cx, close);
+    browser.redraw(cx);
+    assert!(
+        crate::sidebar::list_motion::offset(browser.window.as_str(), &rows[1])
+            .is_some_and(|dy| dy > 1.0),
+        "the next row is still sliding up"
+    );
+    browser.rapid_click_at(cx, close);
+    let state = browser.state();
+    assert!(state.tab(rows[0].as_str()).is_none());
+    assert!(state.tab(rows[1].as_str()).is_none());
+    assert!(state.tab(rows[2].as_str()).is_some());
 }
 
 #[gpui::test]

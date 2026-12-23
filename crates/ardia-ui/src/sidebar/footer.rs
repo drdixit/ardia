@@ -3,9 +3,11 @@ use std::time::{Duration, Instant};
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
+use ardia_state::model::EffectiveLayout;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
 use ardia_theme::layout::sidebar;
+use ardia_theme::tokens::icon_button;
 use gpui::{
     Animation, AnimationExt, AnyElement, ElementId, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, deferred, div, prelude::*,
@@ -22,6 +24,7 @@ use crate::sidebar::header::{
 use crate::sidebar::pager::with_pager;
 use crate::sidebar::update_button;
 use crate::window::chrome::Chrome;
+use crate::window::layout::ChromeLayout;
 
 mod row_fit;
 
@@ -114,6 +117,24 @@ pub fn dots_row_left_inset(width: f32, row: f32, side_room: f32) -> f32 {
 
 pub fn side_room_beside_downloads() -> f32 {
     footer_downloads_inset() + DOWNLOADS_SIZE + 4.0
+}
+
+pub fn footer_corner(layout: &ChromeLayout) -> Option<f32> {
+    let docked_left = layout.layout != EffectiveLayout::TopStrip
+        && layout.peek.is_none()
+        && layout.sidebar.is_some()
+        && !layout.trailing;
+    let outer = layout.window_edge_radius;
+    (docked_left && outer > 0.0)
+        .then(|| icon_button::nested_radius(outer, footer_downloads_inset(), DOWNLOADS_SIZE))
+}
+
+pub fn footer_corner_radius(c: &Chrome, own: f32, chosen: bool) -> f32 {
+    match footer_corner(c.layout).filter(|_| plugin_band(c) <= 0.0) {
+        Some(corner) if chosen => own.min(corner),
+        Some(corner) => corner,
+        None => own,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -810,6 +831,42 @@ fn stock_footer(c: &Chrome, position: f32) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_corner_button_is_concentric_with_the_corner_beside_it() {
+        use crate::window::layout::{LayoutInput, chrome_layout};
+        let docked = LayoutInput {
+            dock: 1.0,
+            ..LayoutInput::for_tests(EffectiveLayout::ArcSidebar)
+        };
+        let corner = |input| footer_corner(&chrome_layout(input));
+        assert_eq!(corner(docked), Some(16.0 - footer_downloads_inset()));
+        for (window_edge_radius, radius) in [(26.0, Some(15.0)), (8.0, Some(4.0)), (0.0, None)] {
+            let input = LayoutInput {
+                window_edge_radius,
+                ..docked
+            };
+            assert_eq!(corner(input), radius, "window {window_edge_radius}");
+        }
+        let trailing = LayoutInput {
+            trailing: true,
+            ..docked
+        };
+        assert_eq!(corner(trailing), None);
+        let floating = LayoutInput {
+            dock: 0.0,
+            peek: 1.0,
+            ..docked
+        };
+        assert_eq!(corner(floating), None);
+        assert_eq!(
+            corner(LayoutInput {
+                layout: EffectiveLayout::TopStrip,
+                ..docked
+            }),
+            None
+        );
+    }
 
     #[test]
     fn the_switcher_band_sits_above_the_footer_gap() {

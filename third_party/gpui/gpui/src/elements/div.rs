@@ -1365,6 +1365,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    #[allow(missing_docs)]
+    fn hit_outset(mut self, outset: Edges<Pixels>) -> Self {
+        self.interactivity().hit_outset = outset;
+        self
+    }
+
     /// Block non-scroll mouse interactions with elements behind this element's hitbox.
     /// The fluent API equivalent to [`Interactivity::block_mouse_except_scroll`].
     ///
@@ -5149,6 +5155,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) hit_outset: Edges<Pixels>,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -5230,6 +5237,7 @@ impl Interactivity {
             tooltip_show_delay: Default::default(),
             window_control: Default::default(),
             hitbox_behavior: Default::default(),
+            hit_outset: Default::default(),
             tab_index: Default::default(),
             tab_group: Default::default(),
             tab_stop: Default::default(),
@@ -5529,7 +5537,10 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.current_rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                Some(window.insert_hitbox(
+                                    bounds.extend(self.hit_outset),
+                                    self.hitbox_behavior,
+                                ))
                             } else {
                                 None
                             };
@@ -6243,7 +6254,7 @@ impl Interactivity {
                         .clone();
                     let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let origin = hitbox.origin;
+                    let origin = hitbox.origin + point(self.hit_outset.left, self.hit_outset.top);
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;

@@ -32,6 +32,7 @@ pub mod peek_backdrop;
 pub mod pinned_grid;
 pub mod pinned_split;
 pub mod resize;
+mod row_hit;
 pub mod row_look;
 pub mod scroll_edge;
 pub mod scroll_hold;

@@ -16,6 +16,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::outer_glow::outer_glow;
 use crate::primitives::tokens::type_size;
 use crate::settings::updates::{format_update_bytes, format_update_transfer};
+use crate::sidebar::header::{downloads_in_footer, has_downloads};
 use crate::sidebar::row_look;
 use crate::window::chrome::Chrome;
 
@@ -162,7 +163,11 @@ pub fn update_button_shown(c: &Chrome, fit: Fit, shown: f32) -> Option<AnyElemen
 
 fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::Div> {
     let p = c.p;
-    let radius = row_look::chrome_radius();
+    let mut radius = row_look::chrome_radius();
+    if downloads_in_footer(c) && !has_downloads(c) {
+        let chosen = c.state.settings.tab_corner_radius.is_some();
+        radius = crate::sidebar::footer::footer_corner_radius(c, radius, chosen);
+    }
     let in_progress = update.in_progress();
     let glass = GlassLook::of_look(c.look).controls;
     let button_width = width(c, fit);

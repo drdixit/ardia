@@ -196,6 +196,7 @@ mod stationary_dock;
 mod stationary_strip;
 mod stepped_folders;
 mod strip_drag_ghost;
+mod strip_gap_hits;
 mod strip_groups;
 mod strip_leading_edge;
 mod strip_modes;
