@@ -5116,6 +5116,13 @@ mod macos {
         }
     }
 
+    fn system_blurs_are_opaque() -> bool {
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+        }
+    }
+
     fn an_unfocused_dark_window_hides_what_is_behind_it() {
         let platform = MacPlatform::new_attached();
         let handle = WindowHandle::<Blank>::new(WindowId::from(93)).into();
@@ -5193,7 +5200,7 @@ mod macos {
         };
         check(true, "unfocused");
         window.set_keeps_key_appearance(true);
-        check(false, "keeping the key look");
+        check(system_blurs_are_opaque(), "keeping the key look");
         window.set_keeps_key_appearance(false);
         check(true, "unfocused again");
         drop(window);
