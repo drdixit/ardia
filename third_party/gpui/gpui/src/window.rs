@@ -411,6 +411,10 @@ thread_local! {
     static MOUSE_DOWN_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+fn note_mouse_down() {
+    MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressMark {
@@ -10474,7 +10478,7 @@ impl Window {
     #[profiling::function]
     fn dispatch_scoped_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if matches!(event, PlatformInput::MouseDown(_)) {
-            MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+            note_mouse_down();
         }
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
@@ -10890,6 +10894,7 @@ impl Window {
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
+                note_mouse_down();
                 self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);

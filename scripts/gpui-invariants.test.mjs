@@ -564,6 +564,8 @@ test("Linux hands a window move to the window manager only after a held drag pas
   const waylandHeld = block(wayland, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "WaylandWindow::start_held_window_move");
   assert.match(waylandHeld, /self\.0\.begin_window_move\(client\.held_window_move_press\(\)\);/);
   assert.match(waylandClient, /state\.fast_move_press = Some\(serial\);/);
+  const waylandMoveStart = block(waylandClient, /fn window_move_start\(&self\) -> WindowMoveStart \{([\s\S]*?)\n    \}/, "WaylandClientStatePtr::window_move_start");
+  assert.match(waylandMoveStart, /if state\.lifting_touch \{\s*return WindowMoveStart::Deferred;\s*\}\s*match state\.fast_move_gate\.request\(\)/, "a tap presses the title bar only once its touch is over, so it must never start a move (#14791)");
   assert.match(waylandClient, /if let Some\(press\) = start_move \{\s*window\.begin_window_move\(Some\(press\)\);\s*\}/);
   assert.doesNotMatch(waylandClient, /\} else \{\s*state\.fast_move_gate\.released\(\);/, "another button's press must not drop a held left drag's pending move");
 });

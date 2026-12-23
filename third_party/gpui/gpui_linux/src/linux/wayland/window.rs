@@ -42,8 +42,9 @@ use gpui::{
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility,
+    TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowControls, WindowDecorations, WindowKind, WindowParams,
+    WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -2125,9 +2126,18 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn handle_input(&self, input: PlatformInput) {
-        if self.is_blocked() {
-            return;
-        }
+        let input = match input {
+            input if !self.is_blocked() => input,
+            PlatformInput::Touch(touch)
+                if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) =>
+            {
+                PlatformInput::Touch(TouchEvent {
+                    phase: TouchPhase::Cancelled,
+                    ..touch
+                })
+            }
+            _ => return,
+        };
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -2807,6 +2817,9 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
+        if state.client.lifting_touch() {
+            return;
+        }
         if let (Some(toplevel), Some(seat)) =
             (state.surface_state.toplevel(), state.globals.seat.get())
         {
