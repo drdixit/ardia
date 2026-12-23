@@ -15,7 +15,6 @@ use crate::hosted_input::GpuiInputRoutes;
 use crate::menu_bridge::native;
 use crate::policy::reserved_chords;
 use crate::shell::{self, ShellMode};
-pub use crate::spawn::pty::enter_if_requested as enter_pty_if_requested;
 
 #[path = "../held_keys/macos.rs"]
 pub mod held_keys;
@@ -25,6 +24,11 @@ pub mod hosted_input;
 
 #[path = "../note_center.rs"]
 pub mod note_center;
+
+pub fn enter_helper_if_requested() {
+    crate::spawn::pty::enter_if_requested();
+    crate::platform::text_services::remote_paste::enter_if_requested();
+}
 
 pub(crate) fn configure_prewarm() {
     crate::update_prewarm::configure(cli::prewarm_env_at_launch());

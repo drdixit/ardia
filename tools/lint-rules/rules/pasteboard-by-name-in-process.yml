@@ -1,0 +1,19 @@
+id: pasteboard-by-name-in-process
+language: rust
+severity: error
+message: "opens a pasteboard by name inside the app, where a read off the main thread can hang Ardia for good"
+note: "The reader takes a CoreFoundation lock the whole process shares and waits for the pasteboard, while a copy on the main thread holds the pasteboard and waits for that lock (#13940). Read a paste from another device through text_services::remote_paste::read_later, which does it in a helper process."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/ardia-app/src/text_services/remote_paste.rs
+  - crates/ardia-app/src/private_pasteboard/macos.rs
+rule:
+  all:
+    - kind: identifier
+    - regex: ^(pasteboardWithName|read_pasteboard_with_name)$
+    - not:
+        matches: in-test-code

@@ -1,0 +1,10 @@
+id: pasteboard-by-name-in-process
+valid:
+  - 'fn paste() { let reading = remote_paste::read_later(general_pasteboard()); }'
+  - 'fn general() -> *mut AnyObject { unsafe { msg_send![class!(NSPasteboard), generalPasteboard] } }'
+  - '#[cfg(test)] mod tests { fn board(name: &NSString) -> *mut AnyObject { unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: name] } } }'
+invalid:
+  - 'fn board(name: &NSString) -> *mut AnyObject { unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: name] } }'
+  - 'fn board(name: &NSString) { NSPasteboard::pasteboardWithName(name); }'
+  - 'fn read(name: &str) { std::thread::spawn(move || gpui_macos::read_pasteboard_with_name(name)); }'
+  - 'use gpui_macos::read_pasteboard_with_name;'

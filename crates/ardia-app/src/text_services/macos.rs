@@ -5,7 +5,7 @@ use gpui::App;
 use std::sync::Arc;
 
 pub mod mac;
-mod remote_paste;
+pub(crate) mod remote_paste;
 
 pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     crate::text_services::install_commands(cx);

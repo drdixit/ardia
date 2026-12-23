@@ -1,3 +1,8 @@
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+
 use futures::future::BoxFuture;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
@@ -6,6 +11,12 @@ use objc2_foundation::NSString;
 
 pub const REMOTE_CLIPBOARD: &str = "com.apple.is-remote-clipboard";
 const TEXT_TYPES: [&str; 2] = ["public.utf8-plain-text", "public.url"];
+const HELPER: &str = "ardia-pasteboard-read";
+const TEXT_FOLLOWS: u8 = 0;
+
+#[cfg(test)]
+static READS_IN_THIS_PROCESS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 pub fn general_pasteboard() -> *mut AnyObject {
     unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
@@ -42,6 +53,8 @@ fn revision(board: *mut AnyObject) -> Option<isize> {
 }
 
 fn read_revision(name: &str, expected: isize) -> Option<String> {
+    #[cfg(test)]
+    READS_IN_THIS_PROCESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let board = board_named(&NSString::from_str(name));
     if revision(board)? != expected {
         return None;
@@ -52,6 +65,55 @@ fn read_revision(name: &str, expected: isize) -> Option<String> {
             .and_then(ardia_ui::primitives::text_input::pasteboard_text)
     })?;
     (revision(board)? == expected).then_some(text)
+}
+
+#[cfg_attr(test, test)]
+pub fn enter_if_requested() {
+    let mut args = std::env::args_os();
+    if args.next().as_deref() != Some(HELPER.as_ref()) {
+        return;
+    }
+    #[cfg(test)]
+    let args = args.skip(3);
+    let answered = autoreleasepool(|_| answer(args));
+    std::process::exit(if answered.is_some() { 0 } else { 1 });
+}
+
+fn answer(mut args: impl Iterator<Item = OsString>) -> Option<()> {
+    let name = args.next()?.into_string().ok()?;
+    let expected = args.next()?.to_str()?.parse().ok()?;
+    let text = read_revision(&name, expected)?;
+    let mut out = io::stdout();
+    out.write_all(&[TEXT_FOLLOWS]).ok()?;
+    out.write_all(text.as_bytes()).ok()?;
+    out.flush().ok()
+}
+
+fn read_in_helper(name: &str, expected: isize) -> io::Result<String> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg0(HELPER);
+    #[cfg(test)]
+    command.args([
+        "--exact",
+        "platform::text_services::remote_paste::enter_if_requested",
+        "--",
+    ]);
+    command
+        .arg(name)
+        .arg(expected.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = crate::spawn::spawn(&mut command)?.wait_with_output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(output.status.to_string()));
+    }
+    output
+        .stdout
+        .iter()
+        .position(|byte| *byte == TEXT_FOLLOWS)
+        .and_then(|start| String::from_utf8(output.stdout[start + 1..].to_vec()).ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 pub fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<String>>> {
@@ -67,7 +129,11 @@ pub fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<Str
         .name("ardia-pasteboard-read".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let text = autoreleasepool(|_| read_revision(&name, expected));
+            let text = read_in_helper(&name, expected)
+                .inspect_err(|error| {
+                    log::warn!("the helper gave no text for a paste from another device: {error}")
+                })
+                .ok();
             let _ = send.send(text);
         })
         .ok()?;
@@ -104,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_pasteboard_pastes_at_once_and_a_continuity_one_reads_off_the_main_thread() {
+    fn a_local_pasteboard_pastes_at_once_and_a_continuity_one_reads_in_another_process() {
         let local = board_with(&[("public.utf8-plain-text", "typed here")]);
         assert!(!is_remote(local));
         assert!(read_later(local).is_none());
@@ -132,7 +198,7 @@ mod tests {
             ];
         }
         assert_eq!(board_text(remote).as_deref(), Some("replacement"));
-        assert_eq!(read_revision(&name.to_string(), requested), None);
+        assert!(read_in_helper(&name.to_string(), requested).is_err());
         release(remote);
 
         let url_only = board_with(&[("public.url", "https://ardia.dev/"), (REMOTE_CLIPBOARD, "")]);
@@ -153,6 +219,10 @@ mod tests {
             assert_eq!(text.trim(), "From another device");
             release(board);
         }
+        assert_eq!(
+            READS_IN_THIS_PROCESS.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
 
         assert!(!is_remote(std::ptr::null_mut()));
         assert!(read_later(std::ptr::null_mut()).is_none());

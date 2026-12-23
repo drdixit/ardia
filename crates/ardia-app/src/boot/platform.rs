@@ -6,7 +6,7 @@ use crate::coordinator::AppCoordinator;
 #[path = "../held_keys.rs"]
 pub mod held_keys;
 
-pub fn enter_pty_if_requested() {}
+pub fn enter_helper_if_requested() {}
 
 pub(crate) fn configure_prewarm() {}
 

@@ -89,6 +89,8 @@ When a GPUI test flakes only in parallel runs or a race lab passes vacuously, ch
 
 - **Never wait on Launch Services on the main thread (#8820)**: a synchronous `NSWorkspace openURL:` can hold the GPUI thread for seconds (2.4 s measured opening a finished download). Open files and links through `ardia_engine::macos::platform::open_path` / `open_external_url`, which return a `Reply<bool>` and ask Launch Services from a background queue through `openURL:configuration:completionHandler:`; act on the answer (a failed open, an archive's Finder reveal) when the reply arrives. A block dispatched from inside a `Guarded([&] …)` bridge body must copy the `extern "C"` arguments it reads into locals first, or it reads the caller's finished stack frame. `crates/ardia-engine/tests/appkit_main_thread/cases.rs` ("an open returns before Launch Services answers") stands in for Launch Services and fails if the caller waits.
 
+- **Read a paste from another device in the helper process, never on a thread in the app (#13940)**: the reader holds a CoreFoundation lock every thread shares while it waits for the pasteboard, and a copy on the main thread holds the pasteboard while it waits for that lock, so Ardia hangs for good. `text_services/remote_paste.rs` starts Ardia's own executable for the read, and `pasteboard-by-name-in-process` keeps it there.
+
 ## Accessibility Tree (AccessKit)
 
 - AccessKit exposes nodes only when they have both an ID and a role.
