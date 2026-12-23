@@ -113,7 +113,7 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("quit_asks_not_installed");
                 log::error!("a quit from the system won't ask first: {problem}");
             }
-            crate::sync_engine::ui_bridge::early_watch::watch_closes_before_sync(self);
+            crate::sync_engine::ui_bridge::early_watch::watch_before_sync(self);
             self.boot_session();
         }
         self.pump();

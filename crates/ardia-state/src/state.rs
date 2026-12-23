@@ -22,7 +22,7 @@ use ardia_theme::{LookSource, PageFrame, Theme};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 pub type HistoryMap = IndexMap<String, Arc<History>>;
 pub type BookmarkMap = IndexMap<String, Arc<BookmarkTree>>;
@@ -213,8 +213,7 @@ fn adoption_prefers_the_first_matching_main_before_falling_back() {
 
 impl BrowserState {
     pub fn tab_diff_snapshot(&self) -> Self {
-        static EMPTY: std::sync::LazyLock<BrowserState> =
-            std::sync::LazyLock::new(BrowserState::default);
+        static EMPTY: LazyLock<BrowserState> = LazyLock::new(BrowserState::default);
         Self {
             windows: self.windows.clone(),
             window_order: self.window_order.clone(),
@@ -223,6 +222,7 @@ impl BrowserState {
             frozen_count: self.frozen_count,
             groups: self.groups.clone(),
             closed: self.closed.clone(),
+            persisted: self.persisted.clone(),
             ..EMPTY.clone()
         }
     }

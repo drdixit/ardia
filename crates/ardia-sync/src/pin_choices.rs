@@ -63,6 +63,11 @@ fn spot(tab: &Tab, members: &HashMap<TabId, String>) -> Spot {
     }
 }
 
+fn was_parked(prev: &BrowserState, group: &TabGroup) -> bool {
+    let parked = prev.persisted.parked_pins.get(&group.profile_id);
+    parked.is_some_and(|parked| parked.groups.iter().any(|g| g.id == group.pin_key()))
+}
+
 pub fn choice_marks(prev: &BrowserState, next: &BrowserState) -> Vec<(ProfileId, String)> {
     let mut marks: Vec<(ProfileId, String)> = Vec::new();
     let mut seen: HashSet<(ProfileId, String)> = HashSet::new();
@@ -104,7 +109,8 @@ pub fn choice_marks(prev: &BrowserState, next: &BrowserState) -> Vec<(ProfileId,
             }
         }
         for group in next.groups.values() {
-            if !group.pinned || prev.groups.get(&group.id).is_some_and(|g| g.pinned) {
+            let already_pinned = prev.groups.get(&group.id).is_some_and(|g| g.pinned);
+            if !group.pinned || already_pinned || was_parked(prev, group) {
                 continue;
             }
             mark(
@@ -315,6 +321,70 @@ mod tests {
         assert!(!writing_from_sync());
         assert!(from_sync(writing_from_sync));
         assert!(!writing_from_sync());
+    }
+
+    #[test]
+    fn a_parked_group_that_returns_is_no_choice_but_a_closed_one_brought_back_is() {
+        let data = SessionData::fresh(LoadOptions::default());
+        let state = BrowserState::from_session(data, 1_795_000_000_000);
+        let store = BrowserStore::in_memory(state, IdGen::with_launch("parked"));
+        let open_window = || {
+            let open = Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(ProfileId::new("default")),
+                url: Some("https://a.example/".into()),
+                frame: None,
+            };
+            store.dispatch(open).unwrap().window.unwrap()
+        };
+        let pinned_group = || {
+            let state = store.snapshot();
+            let group = state.groups.values().find(|group| group.pinned);
+            group.map(|group| (group.id.clone(), group_choice_key(group.pin_key())))
+        };
+        let marked = |before: &BrowserState, key: &str| {
+            let marks = choice_marks(before, &store.snapshot());
+            marks.iter().any(|(_, mark)| mark == key)
+        };
+        let window = open_window();
+        let tabs = ["https://one.example/", "https://two.example/"].map(|url| {
+            let tab = NewTab {
+                url: Some(url.into()),
+                ..NewTab::default()
+            };
+            let window = window.clone();
+            let opened = store.dispatch(Action::NewTab { window, tab }).unwrap();
+            opened.tab.unwrap()
+        });
+        let before = store.snapshot().tab_diff_snapshot();
+        let group = Action::GroupTabs {
+            tabs: tabs.to_vec(),
+            name: "G".into(),
+            pinned: true,
+        };
+        store.dispatch(group).unwrap();
+        let (_, key) = pinned_group().unwrap();
+        assert!(marked(&before, &key), "a group just pinned");
+
+        store.dispatch(Action::CloseWindow { window }).unwrap();
+        assert!(pinned_group().is_none(), "the group is parked");
+        let before = store.snapshot().tab_diff_snapshot();
+        open_window();
+        let (group, returned) = pinned_group().expect("a window brings it back");
+        assert_eq!(returned, key, "the same group");
+        let marks = choice_marks(&before, &store.snapshot());
+        assert_eq!(marks, [], "nobody chose anything");
+
+        store.dispatch(Action::CloseGroup { group }).unwrap();
+        assert!(pinned_group().is_none(), "the group is closed");
+        let closed = store.snapshot().tab_diff_snapshot();
+        let lists = closed.closed.groups.iter();
+        let entry = lists.chain(&closed.closed.deleted_groups).next();
+        let id = entry.expect("it can be brought back").id.clone();
+        let undo = Action::RestoreClosed { id, window: None };
+        store.dispatch(undo).unwrap();
+        let (_, restored) = pinned_group().expect("Undo brings it back pinned");
+        assert!(marked(&closed, &restored), "somebody brought it back");
     }
 
     #[test]

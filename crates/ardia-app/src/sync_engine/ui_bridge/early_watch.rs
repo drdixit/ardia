@@ -22,7 +22,7 @@ pub struct EarlyWatch {
     _subscription: Subscription,
 }
 
-pub(crate) fn watch_closes_before_sync(coordinator: &AppCoordinator) {
+pub(crate) fn watch_before_sync(coordinator: &AppCoordinator) {
     if !super::can_build(coordinator) || super::running(coordinator).is_some() {
         return;
     }
@@ -101,7 +101,7 @@ mod tests {
         };
         let update = Action::UpdateProfile { profile, patch };
         store.dispatch(update).unwrap();
-        watch_closes_before_sync(&app);
+        watch_before_sync(&app);
         let mut closed = Vec::new();
         for kind in [WindowKind::Incognito, WindowKind::Main] {
             let open = Action::OpenWindow {
