@@ -5,7 +5,7 @@ use ardia_state::engines::{
     self, can_switch_engine, chosen_engine, mode_engine_for, needs_chromium, site_of,
 };
 use ardia_state::model::PageEngine;
-use ardia_state::{Action, TabId};
+use ardia_state::{Action, ProfileId, TabId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -72,6 +72,33 @@ impl AppCoordinator {
             if pages.is_empty() {
                 bridge.webkit.engine_back.remove(tab);
             }
+        }
+    }
+
+    pub(crate) fn forget_pages_before(&self, profile: &ProfileId, deleted: impl Fn(&str) -> bool) {
+        let state = self.store().snapshot();
+        let cleared = state.engine_profile(profile);
+        let mut emptied = Vec::new();
+        {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.webkit;
+            book.engine_back.retain(|tab, pages| {
+                let same_history = state
+                    .tab(tab.as_str())
+                    .is_some_and(|listed| state.engine_profile(&listed.profile_id) == cleared);
+                if !same_history {
+                    return true;
+                }
+                pages.retain(|(_, url)| !deleted(url));
+                if pages.is_empty() {
+                    let own_history = book.real_can_go_back.get(tab).copied().unwrap_or(false);
+                    emptied.push((tab.clone(), own_history));
+                }
+                !pages.is_empty()
+            });
+        }
+        for (tab, own_history) in emptied {
+            self.show_back(&tab, own_history);
         }
     }
 

@@ -133,11 +133,14 @@ impl AppCoordinator {
         match &action {
             Action::SetMuted { tab, .. } => self.send_mute_again(tab),
             Action::RemoveHistory { profile, url } => {
+                self.forget_pages_before(profile, |page| page == url);
                 self.forget_history_in_engine(profile, std::slice::from_ref(url))
             }
             Action::RemoveHistoryPages { profile, urls } => {
+                self.forget_pages_before(profile, |page| urls.iter().any(|url| url == page));
                 self.forget_history_in_engine(profile, urls)
             }
+            Action::ClearHistory { profile, .. } => self.forget_pages_before(profile, |_| true),
             Action::UpdateSettings {
                 patch,
                 from_sync: false,

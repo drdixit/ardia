@@ -531,6 +531,9 @@ impl AppCoordinator {
         if owners.is_empty() {
             return;
         }
+        for profile in &owners {
+            self.forget_pages_before(profile, |page| reload || urls.contains(page));
+        }
         {
             let mut bridge = self.bridge.lock();
             for profile in &owners {
