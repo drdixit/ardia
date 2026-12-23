@@ -10,6 +10,7 @@ fn main() {
 mod macos {
     mod layout_cycle;
     mod native_hits;
+    mod parked_window;
 
     use gpui::{
         BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, Bounds,
@@ -116,6 +117,14 @@ mod macos {
         if std::env::args().any(|arg| arg == "--parked-pages") {
             a_parked_unseen_window_keeps_placing_its_pages();
             println!("attached_macos: parked pages placed");
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--parked-window") {
+            parked_window::every_order();
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--parked-windows") {
+            parked_window::run();
             return;
         }
         if std::env::args().any(|arg| arg == "--layout-cycle") {
@@ -236,6 +245,7 @@ mod macos {
         material_motion_submits_on_the_first_display_link_callback();
         a_parked_window_awaits_no_presentation();
         a_parked_unseen_window_keeps_placing_its_pages();
+        parked_window::run();
         own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
         a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
         a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();

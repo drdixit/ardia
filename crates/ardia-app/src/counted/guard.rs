@@ -398,6 +398,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell.rs senders", "data"),
     ("control_events.rs held_navigations", "token-captured"),
     ("control_events.rs pending_replay", "token-captured"),
+    ("control_events/outbox.rs lines", "token-captured"),
     ("import_run/mod.rs Pending", "data"),
     ("power_up/mod.rs WORKER", "no-telemetry"),
     ("recorder/macos.rs PENDING_CLOSE", "data"),

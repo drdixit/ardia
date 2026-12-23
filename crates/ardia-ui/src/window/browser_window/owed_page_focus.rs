@@ -1,5 +1,5 @@
 use ardia_state::TabId;
-use gpui::{Context, Window};
+use gpui::{Context, Focusable as _, Window};
 
 use super::{BrowserWindowView, FocusRestore};
 
@@ -51,6 +51,22 @@ impl BrowserWindowView {
                 view.owe_page_focus(&tab);
             }
         });
+    }
+
+    pub(crate) fn retain_split_empty_panes(
+        &mut self,
+        kept: &[TabId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let gone_pane_held_focus = self.split_empty.panes.iter().any(|(id, pane)| {
+            !kept.contains(id) && pane.panel.input.focus_handle(cx).is_focused(window)
+        });
+        if gone_pane_held_focus {
+            window.focus(&self.focus, cx);
+            self.focus_tab = None;
+        }
+        self.split_empty.panes.retain(|id, _| kept.contains(id));
     }
 
     pub(super) fn take_commit_refocus_in_flight(&mut self, tab: &TabId) -> bool {

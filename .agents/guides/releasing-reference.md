@@ -608,7 +608,8 @@ same folder named as `ARDIA_DATA_DIR`, because the `ARDIA_TEST` `reauth=granted`
 GPUI checks (`--gpui`, `--gpui-update`) never open Settings: the new build fills in a local login form and the password is
 compared with the one the previous build saved, so an entry whose password can't be read, or that gives back another
 password, fails (`lib/saved-login.mjs`). `--gpui` tries the first profile's password only and says so, and does it before it
-opens a new tab: a hidden tab's login form stays empty until that tab is in front. Both checks stop
+opens a new tab: a page may read a filled password only after a click, and Chromium drops clicks until the page has been
+painted, so a hidden tab's login can't be read. The check waits for that paint before it clicks (#14955). Both checks stop
 before they save or read a password when the copy isn't signed ad hoc or the engine doesn't confirm
 `--use-mock-keychain`. **The mock keychain doesn't prove the real one:** whether the updated app may still open the real
 `Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie and

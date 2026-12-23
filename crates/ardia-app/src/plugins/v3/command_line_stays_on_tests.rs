@@ -252,6 +252,12 @@ impl Machine {
         }
     }
 
+    fn plugin_restarts(&self) {
+        self.bench.manager.disable(CONTROL_PLUGIN);
+        let _ = self.bench.manager.enable(CONTROL_PLUGIN);
+        self.pump();
+    }
+
     fn updated_while_running(&self, body: &str) -> bool {
         let manager = &self.bench.manager;
         let newer = build_at(&self.pinned_version, body);
@@ -260,6 +266,18 @@ impl Machine {
         let outcomes = manager.update_officials_at_start();
         self.pump();
         outcomes.get(CONTROL_PLUGIN) == Some(&Ok(()))
+    }
+
+    fn update_in_settings(&self, body: &str) {
+        let manager = &self.bench.manager;
+        let newer = build_at(&self.pinned_version, body);
+        manager.set_official_catalog(vec![pinned(&newer, &self.pinned_version)]);
+        let shelf = Shelf::holding(&[(CLI_URL, &newer)]);
+        manager
+            .deliver_official(CONTROL_PLUGIN, shelf.as_ref())
+            .unwrap()
+            .expect("a newer copy was installed");
+        self.pump();
     }
 
     fn change_another_setting(&self) {

@@ -109,9 +109,12 @@ except OSError:
 if broken:
     os._exit(1)
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
+cursor = state["crashCursor"]
 for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"))]:
-    if os.path.getmtime(dump) * 1000 <= state["crashCursor"] and bug != "ignores-cursor":
+    created = os.path.getmtime(dump) * 1000
+    if created <= state["crashCursor"] and bug != "ignores-cursor":
         continue
+    cursor = max(cursor, created)
     process, name = os.path.basename(dump).split("-")[:2]
     frames = [{"image_offset": "0x1"}, {}, {}] if bug == "names-no-image" else [{"module": "libardia app.so", "image_offset": f"0x{n}000", "in_app": True} for n in (1, 2, 3)]
     version = "0.0.1" if bug == "wrong-version" else "9.9.9"
@@ -120,9 +123,11 @@ for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"
     for _ in range(2 if bug in ("sends-twice", "repeats-the-same-report") else 1):
         send("$exception", source="native_crash", crash_process=process, crash_signal=name, crashed_version=version, note=where,
              crash_images=json.dumps([{"uuid": "ab" * 20} if bug == "names-no-image" else {"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": "not json" if bug == "sends-broken-frames" else json.dumps([{"stacktrace": {"frames": frames}}])})
-state["crashCursor"] = int(time.time() * 1000) + 1
-if state["sharing"] and bug != "forgets":
-    json.dump(state, open(data + "/telemetry.json", "w"))
+if state["sharing"] and bug != "forgets" and cursor > state["crashCursor"]:
+    state["crashCursor"] = cursor
+    with open(data + "/telemetry.tmp", "w") as pending:
+        json.dump(state, pending)
+    os.replace(data + "/telemetry.tmp", data + "/telemetry.json")
 pause()
 `;
 
@@ -167,6 +172,38 @@ test("the help and the refusals work anywhere", () => {
 
 test("root never reads the settings the app can replace", () => {
   assert.doesNotMatch(readFileSync(script, "utf8"), /open\(f"\{(?:path|self\.home|lab\.home)\}[^"]*\.json"\)/);
+});
+
+test("interrupting the fake app during a cursor save leaves readable settings", { skip: process.platform !== "linux" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ardia-crash-save-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const settings = join(dir, "telemetry.json");
+  const original = { sharing: true, installId: "test", crashCursor: 0 };
+  writeFileSync(settings, JSON.stringify(original));
+  writeFileSync(join(dir, "bug"), "none");
+  const dumps = join(dir, "Chromium/Ardia Crash Reports");
+  mkdirSync(dumps, { recursive: true });
+  const app = join(dir, "ardia");
+  writeFileSync(app, FAKE);
+  const interrupt = `
+import json, os, runpy, socket, sys, time, urllib.request
+socket.getaddrinfo = lambda *args: []
+urllib.request.urlopen = lambda *args: None
+time.sleep = lambda *args: os._exit(0)
+json.dump = lambda *args: os._exit(31)
+runpy.run_path(sys.argv[1])
+`;
+  const launch = () => spawnSync("python3", ["-c", interrupt, app], {
+    env: { PATH: process.env.PATH, HOME: dir, ARDIA_DATA_DIR: dir, ARDIA_TEST_TELEMETRY_ENDPOINT: "http://127.0.0.1/" },
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  const empty = launch();
+  assert.equal(empty.status, 0, empty.error?.message ?? empty.stderr);
+  writeFileSync(join(dumps, "browser-SIGSEGV-test.dmp"), "");
+  const result = launch();
+  assert.equal(result.status, 31, result.error?.message ?? result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), original);
 });
 
 describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {

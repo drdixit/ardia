@@ -42,6 +42,7 @@ impl BrowserWindowView {
                     return;
                 }
                 let took = host.focus_page(tab);
+                window.tell_window_manager_focus_moved();
                 if let (FocusRestore::WebKit(consent), Some(took)) = (restore, took) {
                     let outcome = if took {
                         "webkit_focus_restores"

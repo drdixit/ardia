@@ -20,8 +20,8 @@ Blacksmith bills per started minute (`ceil(seconds / 60)`), with a 3,000 base-un
 | `blacksmith-32vcpu-ubuntu-2404-arm` | Paid Linux arm64 (32 vCPU) | `$0.040` | 10 | Available if ARM64 compile becomes CPU-bound |
 | `blacksmith-8vcpu-windows-2025` | Paid Windows x64 (8 vCPU) | `$0.032` | 8 | `GPUI Windows (x64) build`, `Windows GPUI (x64)` & `arm64-build` |
 | `blacksmith-16vcpu-windows-2025` | Paid Windows x64 (16 vCPU) | `$0.064` | 16 | Use only when Rust compile dominates >70% of job wall time |
-| `blacksmith-6vcpu-macos-27` | Paid macOS 27 (6 vCPU) | `$0.080` | 20 | `GPUI macOS (native)` & `bundle`, `engine-ci.yml` `main-mac`, iOS release, mobile XCFramework, `release.yml` `intel-launch` |
-| `blacksmith-12vcpu-macos-27` | Paid macOS 27 (12 vCPU) | `$0.160` | 40 | Release builds, Engine CI macOS (`pr-mac`, `engine-pgo.yml`, `engine-seed-mac.yml`, `engine-series-base.yml`) |
+| `blacksmith-6vcpu-macos-27` | Paid macOS 27 (6 vCPU) | `$0.080` | 20 | `GPUI macOS (native)` & `bundle`, `engine-ci.yml` `pr-mac` & `main-mac`, iOS release, mobile XCFramework, `release.yml` `intel-launch` |
+| `blacksmith-12vcpu-macos-27` | Paid macOS 27 (12 vCPU) | `$0.160` | 40 | Release builds, Engine CI macOS (`engine-pgo.yml`, `engine-seed-mac.yml`, `engine-series-base.yml`) |
 
 Blacksmith also supports `;scheduling=flex` (40% discount, up to 24h queue) for non-urgent background jobs only.
 

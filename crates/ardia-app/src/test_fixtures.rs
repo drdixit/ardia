@@ -36,6 +36,7 @@ impl AppThreads {
     pub(crate) fn may_wake_windows(cx: &gpui::TestAppContext) -> Self {
         cx.executor().allow_parking();
         cx.executor().forbid_parking();
+        crate::calendar::keep_off_unless_running();
         Self(cx.dispatcher.clone())
     }
 

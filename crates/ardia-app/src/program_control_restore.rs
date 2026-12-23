@@ -17,12 +17,14 @@ const MAX_ENGINE_STATE_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) struct Restore {
     wanted: bool,
     off_since_launch: bool,
+    asked_this_run: bool,
     asked_after: Option<u64>,
 }
 
 impl Restore {
     pub(super) fn committed(&mut self, on: bool, first: bool) {
         self.off_since_launch |= !on && !first;
+        self.asked_this_run &= !on;
     }
 }
 
@@ -44,7 +46,9 @@ impl ControlWrites {
 impl ProgramControlBook {
     fn want_restore(&mut self, updated: bool) -> bool {
         let restore = &mut self.writes.lock().restore;
-        restore.wanted = restore.asked_after.is_none() && (updated || !restore.off_since_launch);
+        restore.wanted = !restore.asked_this_run
+            && restore.asked_after.is_none()
+            && (updated || !restore.off_since_launch);
         restore.wanted
     }
 
@@ -56,6 +60,7 @@ impl ProgramControlBook {
         let statuses = self.statuses_applied();
         let restore = &mut self.writes.lock().restore;
         restore.wanted = false;
+        restore.asked_this_run = true;
         restore.asked_after = Some(statuses);
     }
 
@@ -235,5 +240,19 @@ mod tests {
         assert!(!book.want_restore(true));
         assert_eq!(book.restore_ended(), Some(0));
         assert!(!book.take_restore());
+    }
+
+    #[test]
+    fn a_person_turning_it_on_while_the_engine_is_asked_allows_no_second_request() {
+        let mut book = ProgramControlBook::default();
+        assert!(book.want(false, None));
+        assert!(book.want_restore(false));
+        assert!(book.take_restore());
+        book.restore_asked();
+        assert!(book.want(true, None));
+        assert!(book.want(false, None));
+        assert!(!book.want_restore(true), "two requests at once");
+        assert_eq!(book.restore_ended(), Some(0));
+        assert!(book.want_restore(true));
     }
 }

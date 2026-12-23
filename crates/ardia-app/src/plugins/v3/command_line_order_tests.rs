@@ -26,9 +26,13 @@ enum Step {
     ServerTakenThenSettingWhileRestoring,
     ServerTakenThenUpdateWhileRestoring,
     NoAnswerWhileRestoring,
+    NoAnswerThenPluginRestarts,
+    NoAnswerThenPluginUpdates,
+    ServerTakenThenPluginRestarts,
+    ServerTakenThenPluginUpdates,
 }
 
-const STEPS: [Step; 20] = [
+const STEPS: [Step; 24] = [
     Step::Restart,
     Step::Crash,
     Step::AppUpdate,
@@ -49,6 +53,10 @@ const STEPS: [Step; 20] = [
     Step::ServerTakenThenSettingWhileRestoring,
     Step::ServerTakenThenUpdateWhileRestoring,
     Step::NoAnswerWhileRestoring,
+    Step::NoAnswerThenPluginRestarts,
+    Step::NoAnswerThenPluginUpdates,
+    Step::ServerTakenThenPluginRestarts,
+    Step::ServerTakenThenPluginUpdates,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,6 +181,31 @@ impl Machine {
                     }
                 });
             }
+            Step::NoAnswerThenPluginRestarts
+            | Step::NoAnswerThenPluginUpdates
+            | Step::ServerTakenThenPluginRestarts
+            | Step::ServerTakenThenPluginUpdates => {
+                *builds += 1;
+                let newer = format!("swapped {builds}");
+                self.engine_says("off", 0, Some(PUBLISH));
+                self.quit();
+                *self.answer.lock() = match step {
+                    Step::NoAnswerThenPluginRestarts | Step::NoAnswerThenPluginUpdates => {
+                        Answer::NoReply
+                    }
+                    _ => Answer::Refuses(STOPPED),
+                };
+                self.launch();
+                *self.answer.lock() = Answer::Starts;
+                match step {
+                    Step::NoAnswerThenPluginRestarts | Step::ServerTakenThenPluginRestarts => {
+                        self.plugin_restarts();
+                    }
+                    _ => {
+                        self.updated_while_running(&newer);
+                    }
+                }
+            }
             Step::NoAnswerWhileRestoring => {
                 self.engine_says("off", 0, Some(PUBLISH));
                 self.quit();
@@ -252,6 +285,10 @@ fn must_be_off_until_the_next_launch(step: Step) -> bool {
         Step::ServerTakenThenSettingWhileRestoring
             | Step::ServerTakenThenUpdateWhileRestoring
             | Step::NoAnswerWhileRestoring
+            | Step::NoAnswerThenPluginRestarts
+            | Step::NoAnswerThenPluginUpdates
+            | Step::ServerTakenThenPluginRestarts
+            | Step::ServerTakenThenPluginUpdates
     )
 }
 

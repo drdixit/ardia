@@ -363,21 +363,123 @@ fn an_engine_that_gives_no_answer_keeps_control_off_until_a_launch_that_gets_one
     machine.assert_on("launched with an engine that answers");
 }
 
-#[test]
-fn a_restore_that_ended_without_control_never_blocks_a_later_one() {
-    for answer in [
-        Answer::NoReply,
-        Answer::Refuses(POLICY),
-        Answer::Refuses(STOPPED),
-    ] {
-        let mut machine = off_by_a_failed_launch("restored later in the same run");
-        machine.quit();
-        *machine.answer.lock() = answer;
+fn restore_ends_without_control(machine: &mut Machine, ending: &str) {
+    machine.quit();
+    *machine.answer.lock() = match ending {
+        "no answer" => Answer::NoReply,
+        "refused" => Answer::Refuses(POLICY),
+        "taken" => Answer::Refuses(STOPPED),
+        _ => Answer::Starts,
+    };
+    if ending == "taken during the wait" {
         machine.launch();
-        machine.trace("the first restore ended without control");
-        assert!(!machine.setting_on(), "{answer:?}");
-        *machine.answer.lock() = Answer::Starts;
-        assert!(machine.updated_while_running("updated after the first restore"));
-        machine.assert_on("restored after the update");
+        machine.engine_says("off", 0, Some(PUBLISH));
+        machine.change_while_the_engine_answers(|machine| {
+            machine.engine_says("off", 0, Some(STOPPED));
+        });
+    } else {
+        machine.launch();
     }
+    machine.trace(ending);
+    assert!(!machine.setting_on(), "{ending}");
+    *machine.answer.lock() = Answer::Starts;
+}
+
+const ENDINGS: [&str; 4] = ["no answer", "refused", "taken", "taken during the wait"];
+
+#[test]
+fn a_restore_that_ended_without_control_is_final_until_the_next_launch() {
+    for ending in ENDINGS {
+        let mut machine = off_by_a_failed_launch("final for this run");
+        restore_ends_without_control(&mut machine, ending);
+        let before = asked(&machine);
+        let still_off = |machine: &Machine, what: &str| {
+            let line = machine.trace(what);
+            assert!(!machine.setting_on(), "{ending}: control came on. {line}");
+            assert_eq!(asked(machine), before, "{ending}: asked again. {line}");
+        };
+        machine.plugin_restarts();
+        still_off(&machine, "the plugin restarted");
+        machine
+            .bench
+            .manager
+            .enter_safe_mode(SafeModeReason::Inspector);
+        machine.bench.manager.exit_safe_mode().unwrap();
+        machine.pump();
+        still_off(&machine, "safe mode was entered and left");
+        assert!(machine.updated_while_running("updated in the same run"));
+        still_off(&machine, "the plugin was updated");
+        machine.update_in_settings("updated in Settings");
+        still_off(&machine, "the plugin was updated in Settings");
+        assert!(machine.bench.manager.is_running(CONTROL_PLUGIN));
+        machine.quit();
+        if ending == "refused" {
+            *machine.answer.lock() = Answer::Refuses(POLICY);
+            machine.launch();
+            machine.trace("the policy still refuses it");
+            assert!(!machine.setting_on());
+            *machine.answer.lock() = Answer::Starts;
+            machine.quit();
+        }
+        machine.launch();
+        machine.assert_on("the next launch");
+    }
+}
+
+#[test]
+fn a_person_switching_it_on_after_a_restore_ended_gets_control_at_once() {
+    for ending in ENDINGS {
+        for in_plugins in [true, false] {
+            let mut machine = off_by_a_failed_launch("the person switches it on");
+            restore_ends_without_control(&mut machine, ending);
+            if in_plugins {
+                machine.person_turns_it_on();
+            } else {
+                machine.run().app.set_control_by_user(true);
+                machine.pump();
+            }
+            machine.assert_on(ending);
+            let meta = machine.run().app.store().snapshot().settings_meta.clone();
+            assert!(meta.chosen_here("cliControl"), "{ending}");
+        }
+    }
+}
+
+#[test]
+fn a_plugin_restart_after_a_good_answer_leaves_control_on() {
+    let mut machine = off_by_a_failed_launch("restart after a good answer");
+    machine.quit();
+    machine.launch();
+    machine.assert_on("the engine answered");
+    let before = asked(&machine).len();
+    machine.plugin_restarts();
+    machine.assert_on("the plugin restarted");
+    assert!(
+        !asked(&machine)[before..].contains(&false),
+        "the engine was told to stop"
+    );
+}
+
+#[test]
+fn a_failure_after_a_good_answer_still_allows_an_update_to_restore() {
+    let mut machine = off_by_a_failed_launch("failure after a good answer");
+    machine.quit();
+    machine.launch();
+    machine.assert_on("the engine answered");
+    machine.engine_says("off", 0, Some(PUBLISH));
+    machine.trace("the engine failed later");
+    assert!(!machine.setting_on());
+    machine.plugin_restarts();
+    assert!(!machine.setting_on(), "a restart restored a failure");
+    assert!(machine.updated_while_running("updated after the failure"));
+    machine.assert_on("restored after the update");
+    machine.engine_says("off", 0, Some(PUBLISH));
+    let before = asked(&machine).len();
+    machine.update_in_settings("updated in Settings after another failure");
+    machine.assert_on("restored after the update in Settings");
+    assert_eq!(
+        asked(&machine)[before..],
+        [true, true],
+        "control was saved before the engine answered"
+    );
 }

@@ -864,6 +864,7 @@ dependencies = [
  "ardia-app",
  "ardia-fs",
  "ardia-import-readers",
+ "ardia-mobile-store",
  "ardia-platform",
  "ardia-state",
  "ardia-sync",

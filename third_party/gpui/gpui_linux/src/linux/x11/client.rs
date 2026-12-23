@@ -1356,11 +1356,12 @@ impl X11Client {
                     handle_visibility_changed(self.0.borrow_mut(), event.window);
                 }
             }
-            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {
+            Event::XinputFocusIn(event) => {
                 self.get_window(event.event)?
                     .native_views
-                    .move_keys_off_window();
+                    .move_keys_off_window(event.time);
             }
+            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
@@ -1379,7 +1380,6 @@ impl X11Client {
                 }
                 drop(state);
                 self.enable_ime();
-                window.native_views.move_keys_off_window();
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;

@@ -15,6 +15,7 @@ import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
 import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -25,6 +26,7 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
+     - the first drawn frame (up to 30 s, and over 5 s is printed as a slow start), before any tab is asked for
      - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false), and with
        --require-ubo how long this first page waited for uBlock Origin (reported, never a failure)
      - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
@@ -59,7 +61,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   5. Launches once more on the same data folder and compares the main thread's work before the first window with
      scripts/linux/launch-work.json (scripts/linux/launch-work.mjs).
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
-  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
+  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md. When Ardia doesn't answer in time, the main
+  thread's stack goes to main-thread-stack.txt (start-main-thread-stack.txt while it still starts).
 
 Options:
   --app DIR              an extracted package root or runtime directory
@@ -2384,6 +2387,7 @@ export async function runSmoke(options) {
   let swayStarting = null;
   let swayRuntime = null;
   let probeDir = null;
+  let keepStack = null;
   const recording = recordingSlot(results, options.recorderStopMs);
   const settleRecording = (strict) => recording.settle(strict);
   const record = async (spec, env) => {
@@ -2540,6 +2544,14 @@ export async function runSmoke(options) {
     );
 
     launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
+    keepStack = (file) =>
+      saveMainThreadStack({
+        findPid: () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
+        file,
+        outRoot,
+        debuggerPath: options.debugger,
+      });
+    const launchedAt = Date.now();
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -2646,6 +2658,19 @@ export async function runSmoke(options) {
       throw new Error(`status did not report a started window: ${JSON.stringify(status)}`);
     }
     results.push(`PASS  status -> started=${status.started}, windows=${status.windows}, engine=${status.engine}`);
+
+    const firstFrame = await waitForFirstFrame({
+      request: (method, params) => client.request(startupId++, method, params),
+      launchedAt,
+      alive: () => {
+        if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) before it drew its first frame`);
+      },
+      onUnanswered: async () => {
+        results.push(...(await keepStack("start-main-thread-stack.txt")));
+      },
+      limitMs: options.firstFrameLimitMs,
+    });
+    results.push(...firstFrame.lines);
 
     let chromeId = 1000;
     if (sway) {
@@ -2904,6 +2929,7 @@ export async function runSmoke(options) {
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
+    if (keepStack && !exitInfo && ranOutOfTime(error, ControlReplyTimeout)) results.push(...(await keepStack("main-thread-stack.txt")));
     await settleRecording(false);
     if (quitSent && exited && !exitInfo) {
       await Promise.race([exited, new Promise((settle) => setTimeout(settle, 10_000).unref())]);

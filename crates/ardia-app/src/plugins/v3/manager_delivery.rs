@@ -275,11 +275,8 @@ impl Manager {
             self.enable_locked(name)?;
             self.env.changed();
         }
-        if approved_update
-            && self.is_running(name)
-            && let Err(problem) = self.env.restore_migrated_control()
-        {
-            log::warn!("Command Line: couldn't restore control: {problem}");
+        if approved_update && self.is_running(name) {
+            self.restore_approved_control(&manifest, true);
         }
         Ok(outcome)
     }
