@@ -99,8 +99,8 @@ struct PageBar: View {
     let tabs = geometry.tabsButton
     return ZStack {
       navButton
-        .frame(width: nav.width, height: geometry.control)
-        .overlay(alignment: .leading) {
+        .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
+        .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
             PullLeadingGhost(spaces: bar.spaces)
               .frame(width: geometry.control, height: geometry.control)
@@ -271,10 +271,14 @@ struct PageBar: View {
   }
 
   private var navButton: some View {
-    HStack(spacing: 0) {
+    let layout = AnyLayout.bar(strip: geometry.strip, gap: 0)
+    return layout {
       navGlyph("chevron.left", label: String(localized: "Back"), enabled: page.canGoBack, action: actions.goBack)
+        .frame(height: geometry.strip?.control)
       if showsForward {
         navGlyph("chevron.right", label: String(localized: "Forward"), enabled: true, action: actions.goForward)
+          .frame(height: geometry.strip == nil ? nil : geometry.navSlot)
+          .padding(.bottom, geometry.strip?.control ?? 0)
           .transition(.opacity)
       }
     }

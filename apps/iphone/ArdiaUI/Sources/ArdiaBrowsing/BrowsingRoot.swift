@@ -14,6 +14,7 @@ public struct BrowsingRoot: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.deckTransition) private var deckTransition
+  @Environment(\.screenSpace) private var screenSpace
 
   private let session: WebSession
   @State private var liveOwner = UUID()
@@ -36,6 +37,7 @@ public struct BrowsingRoot: View {
       )
       let geometry = BarGeometry(
         screen: screen,
+        hinge: screenSpace.hinge,
         safeLeading: proxy.safeAreaInsets.leading,
         safeTrailing: proxy.safeAreaInsets.trailing,
         safeBottom: proxy.safeAreaInsets.bottom,
@@ -160,7 +162,7 @@ public struct BrowsingRoot: View {
           .zIndex(7)
       }
     }
-    .modifier(LoginOfferPill(tab: tab, bottomPadding: geometry.screen.height - geometry.row.minY + 10))
+    .modifier(LoginOfferPill(tab: tab, bottomPadding: geometry.screen.height - geometry.row.minY + 10, sides: loginOfferSides(geometry)))
     .modifier(PageRequestPresenter(page: page))
     .modifier(PageHandoff(page: page, tabID: core.id))
     .onChange(of: page.scrollDirection) { _, direction in
@@ -191,6 +193,11 @@ public struct BrowsingRoot: View {
         ? geometry.screen.height - geometry.pill(width: 0).minY
         : geometry.toastAnchorBottom)
     }
+  }
+
+  private func loginOfferSides(_ geometry: BarGeometry) -> EdgeInsets {
+    guard geometry.strip != nil else { return EdgeInsets() }
+    return EdgeInsets(top: 0, leading: geometry.leadingInset, bottom: 0, trailing: geometry.trailingInset)
   }
 
   private func peekStage(_ peek: PagePeek, geometry: BarGeometry, safe: EdgeInsets, bottomInset: CGFloat) -> some View {

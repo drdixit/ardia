@@ -143,6 +143,16 @@ struct DeckLayoutTests {
     #expect(!DeckPullBar.clears(lift: 65, barTop: 70, cleared: true))
   }
 
+  @Test func `on the closed Duo the deck takes the bar only once the lift clears the button in the strip`() {
+    let screen = CGSize(width: 466, height: 678)
+    let row = DeckGeometry(screen: screen, safeTop: 0, safeSide: 84, safeBottom: 34)
+    let strip = BarStrip(hinge: .closed, safeLeading: 0, safeTrailing: 84, control: BarInsets.control)
+    let closed = DeckGeometry(screen: screen, safeTop: 0, safeSide: 84, safeBottom: 34, strip: strip)
+    #expect(row.barTopFromBottom == 76)
+    #expect(closed.barTopFromBottom == 131)
+    #expect(closed.cardFrame(0) == row.cardFrame(0))
+  }
+
   @Test func `a landing never carries more speed than the spring can stop at the card`() {
     let reach = CGFloat(DeckPull.land.angularFrequency) * 0.5
     #expect(DeckPull.landingVelocity(shrink: 0.5, velocity: 100) == reach)

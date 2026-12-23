@@ -98,6 +98,16 @@ struct ToastTests {
     #expect(placement.edge == .bottom(34 + 8 + 66))
   }
 
+  @Test func `on the closed Duo a toast stays clear of the strip's buttons at every text size`() throws {
+    let cover = CGSize(width: 466, height: 678)
+    let insets = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+    let placement = ToastPlacement.resolve(screen: cover, safeArea: insets, anchor: .barTop(fromBottom: 76), miniPlayerShowing: false, keyboardHeight: 0, keyboardWasUpOnArrival: false)
+    for control in [CGFloat(48), 58] {
+      let strip = try #require(BarStrip(hinge: .closed, safeLeading: 0, safeTrailing: 84, control: control))
+      #expect(cover.width - placement.side < strip.buttonX(in: cover.width))
+    }
+  }
+
   @Test func `keyboard up on arrival pins the toast to the top, a rising one pushes it up`() {
     let pinned = ToastPlacement.resolve(screen: screen, safeArea: safe, anchor: .barTop(fromBottom: 86), miniPlayerShowing: false, keyboardHeight: 336, keyboardWasUpOnArrival: true)
     #expect(pinned.edge == .top(66))

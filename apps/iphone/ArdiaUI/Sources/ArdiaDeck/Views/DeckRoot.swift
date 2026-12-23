@@ -8,6 +8,7 @@ public struct DeckRoot: View {
   @Environment(DeckController.self) private var controller
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.screenSpace) private var screenSpace
   @State private var driver = DeckStackDriver()
   @State private var openingTab: DeckTab?
   @State private var actions = DeckCardActions()
@@ -25,7 +26,10 @@ public struct DeckRoot: View {
       let bottom = containerBottom ?? proxy.safeAreaInsets.bottom
       let geometry = DeckGeometry(
         screen: screen, safeTop: proxy.safeAreaInsets.top, safeSide: safeSide, safeBottom: bottom,
-        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0
+        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0,
+        strip: BarStrip(
+          hinge: screenSpace.hinge, safeLeading: proxy.safeAreaInsets.leading, safeTrailing: proxy.safeAreaInsets.trailing, control: BarInsets.control
+        )
       )
       DeckSurface(
         deck: controller.deck,
@@ -73,7 +77,7 @@ public struct DeckRoot: View {
     deck.pageWidth = geometry.width
     transition.screen = CGSize(width: geometry.width, height: geometry.height)
     transition.screenCorner = geometry.screenCorner
-    transition.barTop = geometry.insets.barTopFromBottom
+    transition.barTop = geometry.barTopFromBottom
     transition.spacesInBar = { [weak deck] in deck?.snapshot.syncOn ?? false }
     transition.reduceMotion = reduceMotion
     let slot: (String) -> CGRect? = { [weak deck] id in deck?.cardFrame(of: id, geometry: geometry) }

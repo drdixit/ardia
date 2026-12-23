@@ -6,6 +6,7 @@ import SwiftUI
 struct DeckBottomBar: View {
   let deck: DeckModel
   let gap: CGFloat
+  let strip: BarStrip?
   let onIncognito: () -> Void
   let onNewTab: (Bool) -> Void
 
@@ -15,8 +16,9 @@ struct DeckBottomBar: View {
   private var incognito: Bool { deck.side.isIncognito }
 
   var body: some View {
+    let layout = AnyLayout.bar(strip: strip, gap: gap)
     GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
-      HStack(spacing: gap) {
+      layout {
         if deck.snapshot.syncOn {
           Button {
             app.present(.spaces, from: .spaces)
@@ -33,10 +35,13 @@ struct DeckBottomBar: View {
           .buttonStyle(.ardiaGlyphOnGlass)
           .accessibilityLabel("Spaces")
           .accessibilityHint("Shows your Mac’s spaces.")
+          .raisedInBarStrip(strip)
         } else {
           DeckIncognitoSwitch(deck: deck, size: BarInsets.control, action: onIncognito)
+            .raisedInBarStrip(strip)
         }
         DeckSearchField(deck: deck)
+          .besideBarStrip(strip)
         DeckPlusButton(deck: deck, onNewTab: onNewTab)
       }
     }
